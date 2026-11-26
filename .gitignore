@@ -6,6 +6,7 @@ __pycache__/
 .Python
 env/
 venv/
+.venv/
 ENV/
 
 # Data files (except samples)
@@ -31,3 +32,7 @@ Thumbs.db
 # Logs
 *.log
 logs/
+src/data_ingestion/logs.txt
+
+# Internal documents (not for the public repo)
+docs/MDP - Solution Design - Tealium API - Data Design.xlsx

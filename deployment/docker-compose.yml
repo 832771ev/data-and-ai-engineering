@@ -9,12 +9,22 @@ x-airflow-common: &airflow-common
   user: "${AIRFLOW_UID:-50000}:0"
   environment: &airflow-common-env
     AIRFLOW__CORE__EXECUTOR: LocalExecutor
-    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    # One database (tealium_dq): Airflow's own tables go in schema "airflow" via search_path,
+    # so schema "public" only holds the Tealium/DQ tables.
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/tealium_dq?options=-csearch_path%3Dairflow
     AIRFLOW__CORE__LOAD_EXAMPLES: "False"
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
     AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:-eqi2026}
     AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"
     PYTHONPATH: /opt/airflow/src
+    # Connection for our own code (tealium_dq database). Inside the Docker network the
+    # database is reached via the service name on 5432, not localhost:5433 as from the host.
+    # load_dotenv() does not override these, so the same code works on the host and here.
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: "5432"
+    POSTGRES_USER: airflow
+    POSTGRES_PASSWORD: airflow
+    POSTGRES_DB: tealium_dq
   volumes:
     - ../dags:/opt/airflow/dags
     - ../logs:/opt/airflow/logs
@@ -27,12 +37,17 @@ services:
     environment:
       POSTGRES_USER: airflow
       POSTGRES_PASSWORD: airflow
-      POSTGRES_DB: airflow
+      POSTGRES_DB: tealium_dq
+    ports:
+      # Host access (DBeaver/pgAdmin) on localhost:5433; 5433 avoids clashing with a local Postgres on 5432
+      - "127.0.0.1:5433:5432"
     volumes:
       # Postgres 18+ stores data in a versioned subfolder of /var/lib/postgresql
       - postgres18-db-volume:/var/lib/postgresql
+      # On a fresh (empty) volume Postgres runs these scripts once, in name order, in tealium_dq
+      - ../sql/schema:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "airflow"]
+      test: ["CMD", "pg_isready", "-U", "airflow", "-d", "tealium_dq"]
       interval: 5s
       retries: 5
     restart: always

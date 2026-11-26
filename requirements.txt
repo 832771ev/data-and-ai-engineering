@@ -3,3 +3,11 @@ numpy==2.5.4                 # numerieke berekeningen (basis voor pandas en stat
 pandera[pandas]==0.36.0      # schema-validatie: verplichte parameters, types en toegestane waarden per event
 statsmodels==0.15.0          # anomaliedetectie op eventaantallen met dag-/weekpatronen (STL)
 anthropic==2.3.0             # Claude API: uitleg bij gevonden afwijkingen in de alert-mail
+
+# Database en notebook. Zonder versie: in Docker kiest de Airflow-constraint de versie,
+# lokaal (.venv) wordt de nieuwste geïnstalleerd.
+sqlalchemy                   # databaseverbinding vanuit pandas (read_sql / to_sql)
+psycopg2-binary              # PostgreSQL-driver voor sqlalchemy
+pyarrow                      # leest de .parquet-bestanden met Tealium-data (pd.read_parquet)
+python-dotenv                # leest de databasegegevens uit .env
+ipykernel                    # maakt van .venv een kernel voor notebooks in VS Code
