@@ -30,6 +30,8 @@ x-airflow-common: &airflow-common
     - ../logs:/opt/airflow/logs
     - ../data:/opt/airflow/data
     - ../src:/opt/airflow/src
+    - ../sql:/opt/airflow/sql:ro         # read by src/setup_database.py
+    - ../config:/opt/airflow/config:ro   # read by src/common/config.py (pipeline_config.yaml)
 
 services:
   postgres:
@@ -44,7 +46,8 @@ services:
     volumes:
       # Postgres 18+ stores data in a versioned subfolder of /var/lib/postgresql
       - postgres18-db-volume:/var/lib/postgresql
-      # On a fresh (empty) volume Postgres runs these scripts once, in name order, in tealium_dq
+      # On a fresh (empty) volume Postgres runs these scripts once, in name order, in tealium_dq.
+      # Later changes and sql/reporting/ are applied by airflow-init (src/setup_database.py).
       - ../sql/schema:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "airflow", "-d", "tealium_dq"]
@@ -55,7 +58,8 @@ services:
   airflow-init:
     <<: *airflow-common
     entrypoint: /bin/bash
-    command: ["-c", "airflow db migrate"]
+    # 1. Airflow's own tables  2. our tables and views (sql/schema, then sql/reporting), on every start
+    command: ["-c", "airflow db migrate && python /opt/airflow/src/setup_database.py"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -91,13 +95,6 @@ services:
   airflow-scheduler:
     <<: *airflow-common
     command: scheduler
-    environment:
-      <<: *airflow-common-env
-      # Tasks run inside the scheduler (LocalExecutor), so task secrets live here
-      # CLAUDE_API_KEY: ${CLAUDE_API_KEY}
-      # CLAUDE_MODEL_NAME: ${CLAUDE_MODEL_NAME}
-      AIRFLOW_CONN_SMTP_DEFAULT: '{"conn_type":"smtp","host":"smtp.gmail.com","port":587,"login":"${OUTLOOK_USER}","password":"${OUTLOOK_APP_PASSWORD}","extra":{"from_email":"${OUTLOOK_USER}","disable_ssl":true}}'
-      RECIPIENT_EMAIL: ${RECIPIENT_EMAIL}
     depends_on:
       postgres:
         condition: service_healthy
