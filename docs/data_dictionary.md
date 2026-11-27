@@ -133,7 +133,7 @@
 | search_sequence                | INTEGER       | The sequence number of the search within the current series of searches.                                                                                                                                                                                             |
 | search_term                    | VARCHAR(100)  | The search term entered by the visitor.                                                                                                                                                                                                                              |
 | source_file                    | TEXT          | Load metadata: name of the Parquet file the row was loaded from (see load_log).                                                                                                                                                                          |
-| loaded_at                      | TIMESTAMPTZ   | Load metadata: moment the row was loaded into the database.                                                                                                                                                                                                         |
+| _ingested_at                   | TIMESTAMPTZ   | Load metadata: moment the row was ingested (same name and role as in Databricks). Used as watermark by the DQ check.                                                                                                                                                |
 
 ## Data quality check data
 

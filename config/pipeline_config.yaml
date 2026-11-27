@@ -1,0 +1,25 @@
+# Tunable settings of the DQ and KPI pipeline, read by src/common/config.py.
+# Every setting has a default in code: a missing file or key falls back to it.
+# Unknown keys and invalid values give a clear error at start-up (typo protection).
+#
+# Not here, on purpose:
+#   - database connection and passwords  -> .env / docker-compose (secrets)
+#   - DQ rules, severity, KPI settings   -> database tables (used in SQL and Power BI)
+#   - event key (KEY_COLUMNS)            -> src/common/tealium.py (contract, also used in SQL)
+
+incremental:
+  # Re-read rows ingested this many minutes before the watermark: rows written concurrently
+  # can become visible with a slightly older _ingested_at.
+  overlap_minutes: 10
+
+kpi_anomalies:
+  # Compare each hour with the same hour on the previous N days.
+  lookback_days: 7
+  # 'missing': the combination occurred at this hour on at least N of those days, now 0.
+  min_days_seen: 4
+  # 'drop': fewer events than this share of the median of those days ...
+  drop_ratio: 0.5
+  # ... but only when that median is at least this high (ignore noise on small numbers).
+  min_baseline: 10
+  # Each run re-evaluates the last N complete hours (late data is taken into account).
+  recheck_hours: 48

@@ -1,21 +1,15 @@
-"""Convert the wide data-quality matrix (docs/preprocess_dataquality.csv)
-into a vertical rules file: one row per event_name x parameter.
-
-Output columns: event_name, kpi_event, parameter, requirement
-requirement values: non_nullable | required | if_available | not_applicable
-
-The CSV keeps the readable code. On load, sql/schema/03_create_dq_event_parameter_rules.sql
-translates it to dq_requirement.requirement_id (SMALLINT FK); keep the codes in
-REQUIREMENT_MAP in sync with the dq_requirement seed there.
-"""
+"""Convert the wide data-quality matrix (docs/preprocess_dataquality.csv) into a vertical
+rules file: one row per event_name x parameter (event_name, kpi_event, parameter, requirement)."""
 import csv
 import sys
 from pathlib import Path
 
+# Source matrix and target rules file.
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "docs" / "preprocess_dataquality.csv"
 TARGET = ROOT / "data-and-ai-engineering" / "config" / "dq_event_parameter_rules.csv"
 
+# Symbols in the source matrix -> requirement codes.
 REQUIREMENT_MAP = {
     "!! NON NULLABLE": "non_nullable",
     "! REQUIRED": "required",
@@ -32,6 +26,8 @@ OVERRIDES = {
 }
 
 
+# Read the matrix, translate every cell to a requirement code and write the vertical CSV.
+# Duplicate event rows keep the strictest requirement; unknown values stop the script.
 def main() -> None:
     with SOURCE.open(encoding="utf-8-sig", newline="") as f:
         rows = list(csv.reader(f, delimiter=";"))
@@ -59,6 +55,7 @@ def main() -> None:
                 req = keep
             rules[key] = (kpi, req)
 
+    # Write the vertical rules file
     TARGET.parent.mkdir(parents=True, exist_ok=True)
     with TARGET.open("w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)

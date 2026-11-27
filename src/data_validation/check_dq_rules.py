@@ -1,82 +1,44 @@
-"""Check Tealium raw events against the rules in dq_event_parameter_rules.
-
-Per event_name: look up the rules for that event, then count per parameter
-how many events have an empty value (NULL or empty string).
-
-Which files still need a check is tracked in tealium_load_log.dq_checked_at
-(NULL = not checked). Per file, the results are written to dq_check_result and
-dq_checked_at is set in one transaction: if anything fails, the file stays
-unchecked and is picked up again on the next run.
-To re-check a file (e.g. after changing the rules), set its dq_checked_at to NULL.
+"""Completeness check: count per event hour x event_name x parameter how often a required value
+is empty (rules in dq_event_parameter_rules). Incremental on _ingested_at; results in dq_check_result.
 
 Usage:
-    python src/data_validation/check_dq_rules.py                      # all unchecked files
-    python src/data_validation/check_dq_rules.py <source_file.parquet> # (re)check one file
+    python src/data_validation/check_dq_rules.py          # only what is new since the last run
+    python src/data_validation/check_dq_rules.py --full   # ignore the watermark: check all hours
 """
-import os
 import sys
-from urllib.parse import quote_plus
+from datetime import timedelta
+from pathlib import Path
 
 import pandas as pd
-from dotenv import load_dotenv
-from sqlalchemy import create_engine, text
+
+# Run as a script: make src/ importable
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from common.incremental import (OVERLAP, get_engine, hour_label, raw_columns,  # noqa: E402
+                                run_incremental, select_columns)
+
+# Job name (watermark) and result table of this check.
+JOB = "dq_check"
+RESULT_TABLE = "dq_check_result"
 
 # Only these requirements demand a filled value; the others may be empty.
 CHECKED_REQUIREMENTS = ("non_nullable", "required")
 
 
-def get_engine():
-    load_dotenv()
-    database_url = (
-        f"postgresql+psycopg2://{os.environ['POSTGRES_USER']}"
-        f":{quote_plus(os.environ['POSTGRES_PASSWORD'])}"
-        f"@{os.environ.get('POSTGRES_HOST', 'localhost')}"
-        f":{os.environ.get('POSTGRES_PORT', '5432')}"
-        f"/{os.environ['POSTGRES_DB']}"
-    )
-    return create_engine(database_url)
-
-
-def load_rules(engine) -> pd.DataFrame:
-    """Rules with requirement code and severity, as they are right now.
-    The severity is stored with each result, so history keeps the severity of its check time."""
+# Current rules with requirement code and severity (KPI events can be more severe).
+def load_rules(conn) -> pd.DataFrame:
     query = """
-        SELECT event_name, kpi_event, parameter, requirement, severity
-        FROM dq_event_parameter_severity
+        SELECT p.event_name, p.kpi_event, p.parameter, r.code AS requirement,
+               CASE WHEN p.kpi_event THEN r.severity_kpi_event
+                    ELSE r.severity_other_event END AS severity
+        FROM dq_event_parameter_rules p
+        JOIN dq_requirement r ON r.requirement_id = p.requirement_id
     """
-    return pd.read_sql(query, engine)
+    return pd.read_sql(query, conn)
 
 
-def load_raw(engine, source_file: str) -> pd.DataFrame:
-    """All events of one loaded file."""
-    query = text("SELECT * FROM tealium_ingestion_raw WHERE source_file = :f")
-    return pd.read_sql(query, engine, params={"f": source_file})
-
-
-def unchecked_source_files(engine) -> list[str]:
-    query = """
-        SELECT source_file FROM tealium_load_log
-        WHERE dq_checked_at IS NULL
-        ORDER BY loaded_at
-    """
-    return pd.read_sql(query, engine)["source_file"].tolist()
-
-
-def save_result(engine, source_file: str, result: pd.DataFrame) -> None:
-    """Replace this file's results and mark it as checked, in one transaction."""
-    with engine.begin() as conn:
-        conn.execute(text("DELETE FROM dq_check_result WHERE source_file = :f"), {"f": source_file})
-        result.assign(source_file=source_file).to_sql(
-            "dq_check_result", conn, schema="public", if_exists="append", index=False
-        )
-        conn.execute(
-            text("UPDATE tealium_load_log SET dq_checked_at = now() WHERE source_file = :f"),
-            {"f": source_file},
-        )
-
-
+# One row per event hour x event_name x parameter with the number of empty values (NULL or '').
 def check_events(raw: pd.DataFrame, rules: pd.DataFrame) -> pd.DataFrame:
-    """One result row per event hour x event_name x parameter with the number of empty values."""
     raw = raw.replace("", None)  # empty text counts as missing
     raw["event_hour"] = pd.to_datetime(raw["tealium_timestamp_utc"], utc=True).dt.floor("h")
     rules = rules[rules["requirement"].isin(CHECKED_REQUIREMENTS)]
@@ -108,35 +70,37 @@ def check_events(raw: pd.DataFrame, rules: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(results)
 
 
+# event_names in the data without any rule: these are not checked.
 def unknown_events(raw: pd.DataFrame, rules: pd.DataFrame) -> pd.Series:
-    """event_names in the data without any rule: these are not checked."""
     unknown = ~raw["event_name"].isin(rules["event_name"])
     return raw.loc[unknown, "event_name"].fillna("<leeg>").value_counts()
 
 
-def check_file(engine, source_file: str, rules: pd.DataFrame) -> None:
-    raw = load_raw(engine, source_file)
-    result = check_events(raw, rules)
-    save_result(engine, source_file, result)
+# One incremental completeness run in the given transaction; prints a summary per hour.
+# Reads only event_name and the rule parameters that exist as raw columns.
+def run_checks(conn, full: bool = False, overlap: timedelta = OVERLAP) -> pd.DataFrame:
+    rules = load_rules(conn)
+    parameters = sorted(set(rules["parameter"]) & raw_columns(conn))
+    raw, result = run_incremental(conn, JOB, RESULT_TABLE, lambda raw: check_events(raw, rules),
+                                  full=full, overlap=overlap,
+                                  select=select_columns(["event_name", *parameters]))
+    if result.empty:
+        return result
 
-    failures = result[result["status"] == "fail"]
-    print(f"{source_file}: {len(raw)} events, {len(failures)} of {len(result)} checks failed")
-
+    for hour, part in result.groupby("event_hour", dropna=False):
+        events = part.drop_duplicates("event_name")["total_events"].sum()
+        print(f"  {hour_label(hour)}: {events} events, {(part['status'] == 'fail').sum()} of {len(part)} checks failed")
     unknown = unknown_events(raw, rules)
     if not unknown.empty:
         print(f"  event_names without rules (not checked): {unknown.to_dict()}")
+    return result
 
 
+# Script entry point: results and watermark in one transaction.
 def main() -> None:
     engine = get_engine()
-    files = sys.argv[1:] or unchecked_source_files(engine)
-    if not files:
-        print("No unchecked files.")
-        return
-
-    rules = load_rules(engine)
-    for source_file in files:
-        check_file(engine, source_file, rules)
+    with engine.begin() as conn:
+        run_checks(conn, full="--full" in sys.argv)
 
 
 if __name__ == "__main__":

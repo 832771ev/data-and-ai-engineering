@@ -1,7 +1,5 @@
--- Raw Tealium event data, one row per event.
--- Columns and types follow docs/data_dictionary.md (Tealium event parameters).
--- All columns are nullable on purpose: missing required values will be reported
--- Run while connected to the tealium_dq database (see 00_create_database.sql).
+-- Raw Tealium events (bronze), one row per event; columns follow docs/data_dictionary.md.
+-- All columns nullable on purpose: missing values are reported by the DQ checks, not rejected.
 CREATE TABLE IF NOT EXISTS public.tealium_ingestion_raw (
     tealium_visitor_id             VARCHAR(100),
     user_internal_traffic          BOOLEAN,
@@ -131,7 +129,14 @@ CREATE TABLE IF NOT EXISTS public.tealium_ingestion_raw (
     search_results_count           INTEGER,
     search_sequence                INTEGER,
     search_term                    VARCHAR(100),
-    -- Load metadata (not from Tealium): used to replace a file's rows on reload
-    source_file                    TEXT,
-    loaded_at                      TIMESTAMPTZ DEFAULT now()
+    -- Load metadata (not from Tealium)
+    source_file                    TEXT,                       -- Parquet file the row came from
+    _ingested_at                   TIMESTAMPTZ DEFAULT now()   -- same name and role as in Databricks;
+                                                               -- check_dq_rules.py uses it as watermark
 );
+
+-- Indexes for the incremental runs: what is new (_ingested_at), which hour (timestamp),
+-- and replacing a file on reload (source_file).
+CREATE INDEX IF NOT EXISTS ix_raw_ingested_at ON public.tealium_ingestion_raw (_ingested_at);
+CREATE INDEX IF NOT EXISTS ix_raw_timestamp   ON public.tealium_ingestion_raw (tealium_timestamp_utc);
+CREATE INDEX IF NOT EXISTS ix_raw_source_file ON public.tealium_ingestion_raw (source_file);
