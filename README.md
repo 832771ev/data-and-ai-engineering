@@ -9,7 +9,10 @@ This repository serves as a template for your 12-week Data and AI Engineering fi
 ```
 data-and-ai-engineering/
 ├── README.md                 # This file - project overview
-├── requirements.txt          # Ddependencies
+├── pyproject.toml            # Dependencies (uv), zie docs/project_learnings.md
+├── uv.lock                   # Exacte versies van alle pakketten (gegenereerd door uv)
+├── .python-version           # Python-versie (3.12, gelijk aan Docker)
+├── requirements.txt          # Gegenereerd uit uv.lock voor de Docker-image
 ├── config/                   # Configuration files
 ├── data/                     # Data storage and management
 ├── src/                      # Source code modules

@@ -11,8 +11,6 @@ from airflow.sdk import dag, task
 DEFAULT_ARGS = {"retries": 1, "retry_delay": timedelta(minutes=5)}
 
 
-# Hourly DAG; max_active_runs=1 so two runs never move the same watermark at the same time.
-# Imports are inside the tasks: the scheduler parses this file often, the tasks run rarely.
 @dag(
     dag_id="dq_monitor",
     schedule="@hourly",
@@ -23,41 +21,78 @@ DEFAULT_ARGS = {"retries": 1, "retry_delay": timedelta(minutes=5)}
     tags=["tealium", "data-quality"],
     doc_md=__doc__,
 )
-def dq_monitor():
+def dq_monitor() -> None:
+    """
+    Define the hourly DQ monitor DAG.
 
-    # Load new Parquet files from data/raw into tealium_ingestion_raw (no duplicates on reload).
+    max_active_runs=1 makes sure two runs never move the same watermark at the same time.
+    You'll also notice the imports live *inside* the tasks. That's not sloppiness: the
+    scheduler parses this file every few seconds, while the tasks only run once an hour.
+    Keeping pandas and friends out of the top-level imports keeps parsing fast.
+
+    Each task docstring below doubles as its documentation in the Airflow UI.
+    """
+
     @task
     def ingest() -> int:
+        """
+        Load new Parquet files from data/raw into tealium_ingestion_raw (no duplicates on reload).
+
+        Returns:
+            The number of rows loaded.
+        """
         from data_ingestion.load_tealium_files import run_ingestion
         return run_ingestion()
 
-    # Completeness: empty required parameters per hour x event (dq_check_result).
     @task
     def completeness() -> int:
+        """
+        Count empty required parameters per hour x event (dq_check_result).
+
+        Returns:
+            The number of result rows written.
+        """
         from common.incremental import get_engine
         from data_validation.check_dq_rules import run_checks
         with get_engine().begin() as conn:
             return len(run_checks(conn))
 
-    # Uniqueness: exact and conflicting duplicates per hour (dq_duplicate_result).
     @task
     def duplicates() -> int:
+        """
+        Count exact and conflicting duplicates per hour (dq_duplicate_result).
+
+        Returns:
+            The number of result rows written.
+        """
         from common.incremental import get_engine
         from data_validation.check_duplicates import run_duplicate_check
         with get_engine().begin() as conn:
             return len(run_duplicate_check(conn))
 
-    # KPI volume: unique KPI events per hour x combination x page (kpi_event_volume).
     @task
     def kpi_volume() -> int:
+        """
+        Count unique KPI events per hour x combination x page (kpi_event_volume).
+
+        Returns:
+            The number of result rows written.
+        """
         from anomaly_detection.kpi_volume import run_kpi_volume
         from common.incremental import get_engine
         with get_engine().begin() as conn:
             return len(run_kpi_volume(conn))
 
-    # KPI anomalies: compare with the same hour on previous days (kpi_anomaly); needs kpi_volume.
     @task
     def kpi_anomalies() -> int:
+        """
+        Compare each combination with the same hour on previous days (kpi_anomaly).
+
+        This one needs fresh numbers from kpi_volume, which is why it runs last.
+
+        Returns:
+            The number of anomalies written.
+        """
         from anomaly_detection.kpi_anomalies import run_kpi_anomalies
         from common.incremental import get_engine
         with get_engine().begin() as conn:
@@ -69,4 +104,6 @@ def dq_monitor():
     checks >> kpi_anomalies()
 
 
+# Deliberately NOT behind `if __name__ == "__main__":`. Airflow imports this file and only
+# picks up DAGs that exist at module level, so this call has to run on import.
 dq_monitor()

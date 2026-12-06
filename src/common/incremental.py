@@ -1,22 +1,42 @@
-"""Shared building blocks for incremental runs on tealium_ingestion_raw (watermark on _ingested_at).
-A run checks the event hours of newly ingested rows completely and overwrites their results."""
+"""
+Shared building blocks for incremental data quality runs.
+
+Each job tracks which data it has already processed. New data determines
+which event hours need to be checked again. Those hours are processed
+completely and their previous results are replaced.
+
+This prevents duplicate results and ensures that late-arriving data is
+included in the next check.
+"""
 import os
-from datetime import timedelta
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from urllib.parse import quote_plus
 
 import pandas as pd
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, text
+from sqlalchemy import Connection, Engine, create_engine, text
 
 from common.config import load_config
 
-# Re-read this long before the watermark, so rows that became visible late are not missed.
+# Re-read this far before the watermark, so rows that became visible late are not missed.
 # Set in config/pipeline_config.yaml (incremental.overlap_minutes).
 OVERLAP = load_config().incremental.overlap
 
 
-# Database connection from .env (local) or the docker-compose environment (Docker).
-def get_engine():
+def get_engine() -> Engine:
+    """
+    Create a connection to the Postgres database.
+
+    Credentials are loaded from the local .env file or the Docker environment.
+    The password is encoded to ensure special characters do not break the connection URL.
+
+    Returns:
+        A database engine that can be used to open connections and transactions.
+
+    Raises:
+        KeyError: If a required database setting is missing.
+    """
     load_dotenv()
     database_url = (
         f"postgresql+psycopg2://{os.environ['POSTGRES_USER']}"
@@ -30,29 +50,73 @@ def get_engine():
 
 # ---------- watermark ----------
 
-# Last processed _ingested_at of a job, or None if the job never ran.
-def get_watermark(conn, job: str):
-    row = conn.execute(text("SELECT last_ingested_at FROM dq_watermark WHERE job = :j"), {"j": job}).first()
+def get_watermark(conn: Connection, job: str) -> datetime | None:
+    """
+    Get the last processed ingestion timestamp for a job.
+
+    Args:
+        conn: Open database connection.
+        job: Name of the job.
+
+    Returns:
+        The last processed timestamp, or None if the job has not run before.
+    """
+    row = conn.execute(text("SELECT last_ingested_at FROM dq_watermark WHERE job = :job"), {"job": job}).first()
     return None if row is None else row[0]
 
 
-# Store the new watermark of a job (insert or update).
-def set_watermark(conn, job: str, value) -> None:
+def set_watermark(conn: Connection, job: str, watermark: datetime) -> None:
+    """
+    Save the latest processed timestamp for a job.
+
+    The watermark is saved in the same transaction as the results.
+    This ensures they are always updated together.
+
+    Args:
+        conn: Open database connection inside a transaction.
+        job: Name of the job.
+        watermark: Latest ingestion timestamp processed by this run.
+    """
     conn.execute(text("""
-        INSERT INTO dq_watermark (job, last_ingested_at) VALUES (:j, :wm)
+        INSERT INTO dq_watermark (job, last_ingested_at) VALUES (:job, :watermark)
         ON CONFLICT (job) DO UPDATE SET last_ingested_at = EXCLUDED.last_ingested_at, updated_at = now()
-    """), {"j": job, "wm": value})
+    """), {"job": job, "watermark": watermark})
 
 
-# Most recent _ingested_at in the raw table: the upper bound of a run (uses ix_raw_ingested_at).
-def max_ingested_at(conn):
+def max_ingested_at(conn: Connection) -> datetime | None:
+    """
+    Get the latest ingestion timestamp in the raw table.
+
+    This timestamp defines the upper limit of the current run.
+    New data arriving during processing is left for the next run.
+
+    Args:
+        conn: Open database connection.
+
+    Returns:
+        The latest ingestion timestamp, or None if the table is empty.
+    """
     return conn.execute(text("SELECT max(_ingested_at) FROM tealium_ingestion_raw")).scalar()
 
 
 # ---------- event hours ----------
 
-# Event hours of the rows ingested after `since` (None = from the start) up to `until`.
-def hours_to_check(conn, since, until) -> list:
+def hours_to_check(conn: Connection, since: datetime | None, until: datetime) -> list[datetime | None]:
+    """
+    Find the event hours affected by newly ingested data.
+
+    Ingestion time determines which rows are new, but event time determines
+    which hours need to be checked. A newly arrived file can contain older
+    events, so those original event hours must be processed again.
+
+    Args:
+        conn: Open database connection.
+        since: Start of the ingestion window (exclusive). None means all data.
+        until: End of the ingestion window (inclusive).
+
+    Returns:
+        Distinct event hours in UTC, including None for missing timestamps.
+    """
     query = text("""
         SELECT DISTINCT date_trunc('hour', tealium_timestamp_utc, 'UTC') AS event_hour
         FROM tealium_ingestion_raw
@@ -62,28 +126,75 @@ def hours_to_check(conn, since, until) -> list:
     return [row[0] for row in conn.execute(query, {"since": since, "until": until})]
 
 
-# Query parameters for a list of hours; None in the list = rows without timestamp.
-def hour_params(hours: list) -> dict:
-    return {"hours": [h for h in hours if h is not None], "include_null": None in hours}
+def hour_params(hours: list[datetime | None]) -> dict:
+    """
+    Prepare event hours for use in SQL queries.
+
+    Missing timestamps are handled separately because SQL treats NULL values
+    differently from regular timestamps.
+
+    Args:
+        hours: Event hours, possibly including None.
+
+    Returns:
+        Query parameters containing the event hours and a flag for missing timestamps.
+    """
+    return {"hours": [hour for hour in hours if hour is not None], "include_null": None in hours}
 
 
-# Names of the raw table columns, to select only the columns a check needs.
-def raw_columns(conn) -> set[str]:
+def raw_columns(conn: Connection) -> set[str]:
+    """
+    Get the available columns from the raw table.
+
+    This allows each check to read only the columns it needs instead of
+    loading the entire table.
+
+    Args:
+        conn: Open database connection.
+
+    Returns:
+        A set of available column names.
+    """
     return set(pd.read_sql(text("""
         SELECT column_name FROM information_schema.columns
         WHERE table_schema = 'public' AND table_name = 'tealium_ingestion_raw'
     """), conn)["column_name"])
 
 
-# Quoted column list for a SELECT on the raw table (alias t); always includes the timestamp.
 def select_columns(columns: list[str]) -> str:
-    wanted = dict.fromkeys(["tealium_timestamp_utc", *columns])  # unique, order kept
-    return ", ".join(f't."{c}"' for c in wanted)
+    """
+    Build a list of columns to read from the raw table.
+
+    The event timestamp is always included because checks use it to group
+    events by hour. Duplicate columns are removed while keeping their order.
+
+    Args:
+        columns: Additional columns required by the check.
+
+    Returns:
+        A comma-separated list of columns for the SQL query.
+    """
+    wanted_columns = dict.fromkeys(["tealium_timestamp_utc", *columns])  # unique, order kept
+    return ", ".join(f't."{column}"' for column in wanted_columns)
 
 
-# ALL raw events of these hours, not only the newly ingested ones. Per hour a range on the
-# timestamp, so ix_raw_timestamp is used; `select` limits the columns (default: all).
-def load_raw_for_hours(conn, hours: list, select: str = "t.*") -> pd.DataFrame:
+def load_raw_for_hours(conn: Connection, hours: list[datetime | None], select: str = "t.*") -> pd.DataFrame:
+    """
+    Load all raw events for the selected event hours.
+
+    The complete hours are loaded, not just newly arrived events.
+    This allows each hour to be recalculated without double-counting data.
+
+    Only the requested columns are loaded when a selection is provided.
+
+    Args:
+        conn: Open database connection.
+        hours: Event hours to load. None includes rows without a timestamp.
+        select: Columns to read from the raw table. Defaults to all columns.
+
+    Returns:
+        A DataFrame containing the raw events for the selected hours.
+    """
     query = text(f"""
         SELECT {select}
         FROM unnest(CAST(:hours AS timestamptz[])) AS h(hour)
@@ -98,10 +209,30 @@ def load_raw_for_hours(conn, hours: list, select: str = "t.*") -> pd.DataFrame:
 
 # ---------- run ----------
 
-# One incremental run: hours to check -> check(raw) -> overwrite results -> move watermark.
-# Runs in the caller's transaction (all or nothing); returns (raw, result), empty if nothing new.
-def run_incremental(conn, job: str, result_table: str, check, full: bool = False,
-                    overlap: timedelta = OVERLAP, select: str = "t.*"):
+def run_incremental(conn: Connection, job: str, result_table: str,
+                    check: Callable[[pd.DataFrame], pd.DataFrame], full: bool = False,
+                    overlap: timedelta = OVERLAP, select: str = "t.*") -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Run one incremental check.
+
+    Find the event hours that need checking, load the raw data, calculate
+    the results and replace the previous results. Finally, save the new watermark.
+
+    All steps happen in one transaction. If something fails, nothing is saved
+    and the next run can try again.
+
+    The data range is fixed at the start of the run. New rows arriving during
+    processing are picked up in the next run.
+
+    Args:
+        conn: Open database connection.
+        job: Name used to track the last processed data.
+        result_table: Table where the results are stored.
+        check: Function that checks the raw events.
+        full: Check all hours instead of only new data.
+        overlap: How far back to recheck before the last processed point.
+        select: Columns to read from the raw data.
+    """
     watermark = None if full else get_watermark(conn, job)
     until = max_ingested_at(conn)  # fixed upper bound: rows arriving during the run go to the next run
 
@@ -133,6 +264,14 @@ def run_incremental(conn, job: str, result_table: str, check, full: bool = False
     return raw, result
 
 
-# Readable hour for log output.
-def hour_label(hour) -> str:
+def hour_label(hour: datetime | None) -> str:
+    """
+    Format an event hour for readable log output.
+
+    Args:
+        hour: Event hour, or None/NaT when no timestamp is available.
+
+    Returns:
+        A formatted UTC timestamp, or "<geen timestamp>".
+    """
     return "<geen timestamp>" if pd.isna(hour) else f"{hour:%Y-%m-%d %H:00} UTC"
