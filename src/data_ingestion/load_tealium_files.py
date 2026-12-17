@@ -23,8 +23,13 @@ from sqlalchemy import Connection, Engine, text
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common.incremental import get_engine  # noqa: E402
+from common.log import setup_logging  # noqa: E402
+from common.run_log import track_run  # noqa: E402
 
 logger = logging.getLogger(__name__)
+
+# Job name in pipeline_run_log.
+JOB = "ingest"
 
 # Project root/data/raw, or /opt/airflow/data/raw in Docker; one file per hour or day.
 RAW_DIR = Path(__file__).resolve().parents[2] / "data" / "raw"
@@ -39,10 +44,7 @@ def _is_empty(value: Any) -> bool:
     """
     Check whether a cell contains a missing value (None or NaN).
 
-    learning: pd.isna() also works on lists and arrays, but returns an array of results
-    instead of a single boolean. That causes problems in an if statement.
-    Lists and arrays are valid values here, so only None and float NaN
-    should count as missing.
+    Not pd.isna(): on a list or array that returns an array instead of one boolean.
 
     Args:
         value: A single value from a DataFrame column.
@@ -170,8 +172,9 @@ def run_ingestion(engine: Engine | None = None, raw_dir: Path = RAW_DIR, reload:
     """
     Load every pending file, each in its own transaction.
 
-    Why one transaction per file and not one for the lot? Because a single broken file
-    shouldn't block the rest. The good files stay loaded, and the broken one is retried on the next run.
+    A file that fails is logged and skipped, so it does not block the other files. It is not
+    added to tealium_load_log, so the next run tries it again. When a file failed, the run
+    ends with an error after the other files are loaded, so the Airflow task fails.
 
     Args:
         engine: Database engine. Defaults to get_engine().
@@ -180,18 +183,40 @@ def run_ingestion(engine: Engine | None = None, raw_dir: Path = RAW_DIR, reload:
 
     Returns:
         The total number of rows loaded.
+
+    Raises:
+        RuntimeError: When one or more files could not be loaded.
     """
     engine = engine or get_engine()
-    with engine.connect() as conn:
-        pending_files = files_to_load(conn, raw_dir, reload)
-    logger.info("%s file(s) to load from %s", len(pending_files), raw_dir)
+    with track_run(JOB, engine) as run:
+        with engine.connect() as conn:
+            pending_files = files_to_load(conn, raw_dir, reload)
+        logger.info("[%s] %s file(s) to load from %s (reload=%s)", JOB, len(pending_files), raw_dir, reload)
 
-    total_rows = 0
-    for parquet_path in pending_files:
-        with engine.begin() as conn:
-            file_rows = load_file(conn, parquet_path)
-        logger.info("%s loaded: %s rows", parquet_path.name, file_rows)
-        total_rows += file_rows
+        total_rows = 0
+        loaded, failed = [], []
+        for parquet_path in pending_files:
+            try:
+                with engine.begin() as conn:
+                    file_rows = load_file(conn, parquet_path)
+            except Exception as error:
+                # Only the first line: database errors can quote the failing row (event content).
+                logger.error("[%s] %s could not be loaded, skipped: %s: %s",
+                             JOB, parquet_path.name, type(error).__name__, (str(error).splitlines() or [''])[0])
+                failed.append(parquet_path.name)
+                continue
+            logger.info("[%s] %s loaded: %s rows", JOB, parquet_path.name, file_rows)
+            loaded.append(parquet_path.name)
+            total_rows += file_rows
+
+        logger.info("[%s] %s file(s) loaded (%s rows), %s failed", JOB, len(loaded), total_rows, len(failed))
+        run.rows_written = total_rows
+        run.details = f"{len(loaded)} file(s) loaded" + (f"; failed: {', '.join(failed)}" if failed else "")
+        if not pending_files:
+            run.status = "skipped"
+        if failed:
+            raise RuntimeError(f"{len(failed)} of {len(pending_files)} file(s) could not be loaded: "
+                               f"{', '.join(failed)}")
     return total_rows
 
 
@@ -201,7 +226,7 @@ def main() -> None:
 
     Use --reload to load files that have already been processed.
     """
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    setup_logging()
     run_ingestion(reload="--reload" in sys.argv)
 
 

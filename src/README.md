@@ -9,7 +9,8 @@ elk script kan ook los worden gestart.
 - `data_validation/` controleert de datakwaliteit: lege verplichte velden en duplicaten.
 - `anomaly_detection/` telt KPI-events per uur en signaleert afwijkingen.
 - `database/` maakt de tabellen en views aan.
-- `common/` bevat gedeelde code: instellingen, databaseverbinding en incrementele runs.
+- `common/` bevat gedeelde code: instellingen, databaseverbinding, incrementele runs, logging
+  (`log.py`) en de run-log (`run_log.py`, tabel `pipeline_run_log`).
 
 ## Incrementeel
 

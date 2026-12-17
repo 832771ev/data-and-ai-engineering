@@ -1,5 +1,5 @@
 -- Raw Tealium events (bronze), one row per event; columns follow docs/data_dictionary.md.
--- All columns nullable on purpose: missing values are reported by the DQ checks, not rejected.
+-- All columns are nullable: missing values are reported by the DQ checks, not rejected.
 CREATE TABLE IF NOT EXISTS public.tealium_ingestion_raw (
     tealium_visitor_id             VARCHAR(100),
     user_internal_traffic          BOOLEAN,
@@ -131,8 +131,7 @@ CREATE TABLE IF NOT EXISTS public.tealium_ingestion_raw (
     search_term                    VARCHAR(100),
     -- Load metadata (not from Tealium)
     source_file                    TEXT,                       -- Parquet file the row came from
-    _ingested_at                   TIMESTAMPTZ DEFAULT now()   -- same name and role as in Databricks;
-                                                               -- check_dq_rules.py uses it as watermark
+    _ingested_at                   TIMESTAMPTZ DEFAULT now()   -- load moment; watermark of the incremental jobs
 );
 
 -- Indexes for the incremental runs: what is new (_ingested_at), which hour (timestamp),

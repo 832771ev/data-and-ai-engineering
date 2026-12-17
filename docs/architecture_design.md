@@ -23,8 +23,12 @@ Airflow start deze stappen elk uur via de DAG `dq_monitor`.
 
 ### Datakwaliteit
 
-- **Regels:** `build_dq_rules.py` zet de DQ-matrix van de business om naar `dq_event_parameter_rules`:
-  per event en parameter verplicht, gewenst of n.v.t.
+- **Regels:** `build_dq_rules.py` zet de DQ-matrix van de business (`config/preprocess_dataquality.csv`)
+  om naar `config/dq_event_parameter_rules.csv`: per event en parameter verplicht, gewenst of n.v.t.
+  De kolom `KPI group by` gaat naar `config/kpi_event_setting.csv`. `setup_database.py` laadt beide
+  bestanden in de database (`dq_event_parameter_rules` en `kpi_event_setting`).
+  Fouten in de matrix stoppen het script, bijvoorbeeld een KPI-event dat wordt opgesplitst op een
+  veld dat voor dat event NOT APPLICABLE is.
 - **Completeness** (`check_dq_rules.py`): telt lege verplichte parameters per uur en event.
   Schrijft naar `dq_check_result`.
 - **Uniciteit** (`check_duplicates.py`): telt exacte en conflicterende duplicaten per uur.
@@ -33,7 +37,10 @@ Airflow start deze stappen elk uur via de DAG `dq_monitor`.
 ### KPI-monitoring
 
 - **Volume** (`kpi_volume.py`): telt unieke KPI-events per uur en combinatie.
-  Schrijft naar `kpi_event_volume`.
+  Schrijft naar `kpi_event_volume`. Hoe een event wordt opgesplitst, staat per KPI-event in
+  `kpi_event_setting` (`kpi_group_by`): `none` (één combinatie), `business_line`, of
+  `business_line_product`. Na een wijziging in de matrix: `kpi_volume.py --full` om alle uren
+  opnieuw te tellen.
 - **Anomalieën** (`kpi_anomalies.py`): vergelijkt elk uur met hetzelfde uur op de vorige dagen
   en markeert _missing_, _drop_ of _new_. Schrijft naar `kpi_anomaly`.
 
@@ -42,6 +49,9 @@ Airflow start deze stappen elk uur via de DAG `dq_monitor`.
 - **PostgreSQL** (`tealium_dq`): ruwe data en resultaattabellen in het schema `public` (`sql/schema/`).
 - **Schema `reporting`**: views in een sterschema (dimensies en feiten) voor Power BI (`sql/reporting/`).
   Er wordt niets dubbel opgeslagen.
+- **Streamlit-dashboard** (`app/`): lokale webpagina op dezelfde `reporting`-views als Power BI.
+  De measures (`app/measures.py`) volgen de DAX-definities uit `sql/reporting/README.md`, zodat
+  beide dezelfde cijfers tonen.
 
 ### Orkestratie
 
@@ -49,6 +59,14 @@ Airflow start deze stappen elk uur via de DAG `dq_monitor`.
   `duplicates` en `kpi_volume`, en als laatste `kpi_anomalies`.
 - Alle stappen zijn **incrementeel** via een watermark op `_ingested_at`. Geraakte uren worden
   volledig herberekend, dus een herhaalde run telt nooit dubbel.
+
+### Logging en traceerbaarheid
+
+- **Logregels**: alle modules gebruiken dezelfde logging. De logs bevatten het tijdstip, niveau, module en bericht. Airflow toont ze in de taaklogs. Lokaal bepaalt common/log.py de opmaak. We loggen onder andere het watermerk, het aantal gelezen en vervangen rijen, de gebruikte drempels, resultaten per uur en afwijkingen. Wachtwoorden en eventinhoud worden nooit gelogd.
+
+- **Run-log** (pipeline_run_log, common/run_log.py): elke job krijgt per run één regel met de status (success, skipped of failed), start- en eindtijd, watermerk, aantallen en eventuele foutmelding. De logging gebeurt in een aparte transactie. Daardoor blijft ook een mislukte run bewaard. De resultaten zijn zichtbaar in Streamlit op de pagina Pipeline-runs en via reporting.fact_pipeline_runs.
+
+- **Ongeldige bestanden**: als een bestand niet kan worden ingelezen, wordt dit als ERROR gelogd. De ingestion gaat verder met de volgende bestanden. Aan het einde faalt de taak alsnog, zodat de fout zichtbaar is in Airflow. Bij de volgende run wordt het bestand opnieuw geprobeerd.
 
 ## Ontwerpkeuzes
 
@@ -66,3 +84,4 @@ Airflow start deze stappen elk uur via de DAG `dq_monitor`.
 - **Docker Compose**: Postgres en Airflow lokaal draaien
 - **uv**: reproduceerbare Python-omgeving
 - **Power BI**: dashboards op schema `reporting`
+- **Streamlit**: lokaal dashboard op schema `reporting`

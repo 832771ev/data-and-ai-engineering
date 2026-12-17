@@ -28,6 +28,11 @@ KPI-monitoring:
 - `fact_kpi_events`: hetzelfde, uitgesplitst naar domein en pagina.
 - `fact_kpi_anomalies`: afwijkingen (missing, drop of new).
 
+Pipeline:
+
+- `fact_pipeline_runs`: één rij per run van een job, met status, duur, aantallen en foutmelding.
+  Staat los van de andere tabellen (geen relatie met `dim_hour`).
+
 ## Relaties
 
 Alle relaties zijn één-op-veel, in één richting:
@@ -52,6 +57,6 @@ KPI anomalies   = COUNTROWS ( fact_kpi_anomalies )
 ## Goed om te weten
 
 - `expected_values` telt per parameter. Gebruik voor het aantal events `[Events]`.
-- `(n.v.t.)` betekent dat een event bewust niet wordt uitgesplitst; `(leeg)` betekent dat de
-  waarde ontbrak in de data.
+- `(n.v.t.)` betekent dat een event bewust niet op dat veld wordt uitgesplitst (`kpi_group_by`
+  in `dim_kpi_combination`); `(leeg)` betekent dat de waarde ontbrak in de data.
 - `combination_key` is een technische sleutel. Verberg die in Power BI.

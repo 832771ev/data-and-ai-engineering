@@ -21,9 +21,7 @@ class TestDetectAnomalies(unittest.TestCase):
         """
         A KPI that shows up every day, but not today, is flagged as "missing".
 
-        This is the most important alarm of the module. When purchases for a product
-        suddenly stop arriving, it's rarely because nobody buys anything; far more often
-        the tagging on the website broke. That's exactly what you want to hear about.
+        A KPI that suddenly stops usually means the tagging on the website broke.
         """
         # Arrange: on each of the 7 previous days, 20 purchases at 10:00; today at 10:00 none
         today = pd.Timestamp("2026-11-20 10:00", tz="UTC")
@@ -33,7 +31,7 @@ class TestDetectAnomalies(unittest.TestCase):
             "event_name": "purchase",
             "business_line": "leven",
             "product_name": "uitvaart",
-            "group_by_business_line_product": True,
+            "kpi_group_by": "business_line_product",
             "events": 20,
         })
         # The defaults from code (7 days lookback), so the test doesn't depend on the YAML file

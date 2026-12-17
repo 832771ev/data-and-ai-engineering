@@ -1,20 +1,25 @@
-"""Hourly Tealium DQ monitor: load new files, run the DQ checks and the KPI volume in parallel,
-then detect KPI anomalies. Every step is incremental (watermark), so a rerun is harmless.
+"""Tealium DQ monitor, every 4 hours on workdays: load new files, run the DQ checks and the
+KPI volume in parallel, then detect KPI anomalies. Every step is incremental (watermark), so a
+rerun is harmless and the first run on Monday also processes the weekend.
 
     ingest >> [completeness, duplicates, kpi_volume] >> kpi_anomalies
 """
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
+import pendulum
 from airflow.sdk import dag, task
 
-# Retry a failed task once after 5 minutes (e.g. a short database hiccup).
+# Every task records its run in public.pipeline_run_log (src/common/run_log.py).
+
+# Retry a failed task once after 5 minutes.
 DEFAULT_ARGS = {"retries": 1, "retry_delay": timedelta(minutes=5)}
 
 
 @dag(
     dag_id="dq_monitor",
-    schedule="@hourly",
-    start_date=datetime(2026, 11, 1, tzinfo=timezone.utc),
+    # 00, 04, 08, 12, 16 and 20 o'clock, Monday to Friday, in Dutch local time (timezone of start_date).
+    schedule="0 */4 * * 1-5",
+    start_date=pendulum.datetime(2026, 11, 1, tz="Europe/Amsterdam"),
     catchup=False,
     max_active_runs=1,
     default_args=DEFAULT_ARGS,
@@ -23,14 +28,12 @@ DEFAULT_ARGS = {"retries": 1, "retry_delay": timedelta(minutes=5)}
 )
 def dq_monitor() -> None:
     """
-    Define the hourly DQ monitor DAG.
+    Define the DQ monitor DAG.
 
-    max_active_runs=1 makes sure two runs never move the same watermark at the same time.
-    You'll also notice the imports live *inside* the tasks. That's not sloppiness: the
-    scheduler parses this file every few seconds, while the tasks only run once an hour.
-    Keeping pandas and friends out of the top-level imports keeps parsing fast.
-
-    Each task docstring below doubles as its documentation in the Airflow UI.
+    max_active_runs=1: two runs never move the same watermark at the same time.
+    The imports are inside the tasks, because the scheduler parses this file often and
+    importing pandas at the top would slow that down. The task docstrings are shown in the
+    Airflow UI.
     """
 
     @task
@@ -52,10 +55,9 @@ def dq_monitor() -> None:
         Returns:
             The number of result rows written.
         """
-        from common.incremental import get_engine
-        from data_validation.check_dq_rules import run_checks
-        with get_engine().begin() as conn:
-            return len(run_checks(conn))
+        from common.run_log import run_tracked
+        from data_validation.check_dq_rules import JOB, run_checks
+        return run_tracked(JOB, lambda conn, run: run_checks(conn, run=run)).rows_written or 0
 
     @task
     def duplicates() -> int:
@@ -65,10 +67,9 @@ def dq_monitor() -> None:
         Returns:
             The number of result rows written.
         """
-        from common.incremental import get_engine
-        from data_validation.check_duplicates import run_duplicate_check
-        with get_engine().begin() as conn:
-            return len(run_duplicate_check(conn))
+        from common.run_log import run_tracked
+        from data_validation.check_duplicates import JOB, run_duplicate_check
+        return run_tracked(JOB, lambda conn, run: run_duplicate_check(conn, run=run)).rows_written or 0
 
     @task
     def kpi_volume() -> int:
@@ -78,32 +79,28 @@ def dq_monitor() -> None:
         Returns:
             The number of result rows written.
         """
-        from anomaly_detection.kpi_volume import run_kpi_volume
-        from common.incremental import get_engine
-        with get_engine().begin() as conn:
-            return len(run_kpi_volume(conn))
+        from anomaly_detection.kpi_volume import JOB, run_kpi_volume
+        from common.run_log import run_tracked
+        return run_tracked(JOB, lambda conn, run: run_kpi_volume(conn, run=run)).rows_written or 0
 
     @task
     def kpi_anomalies() -> int:
         """
         Compare each combination with the same hour on previous days (kpi_anomaly).
-
-        This one needs fresh numbers from kpi_volume, which is why it runs last.
+        Runs after kpi_volume, which provides the numbers.
 
         Returns:
             The number of anomalies written.
         """
-        from anomaly_detection.kpi_anomalies import run_kpi_anomalies
-        from common.incremental import get_engine
-        with get_engine().begin() as conn:
-            return len(run_kpi_anomalies(conn))
+        from anomaly_detection.kpi_anomalies import JOB, run_kpi_anomalies
+        from common.run_log import run_tracked
+        return run_tracked(JOB, lambda conn, run: run_kpi_anomalies(conn, run=run)).rows_written or 0
 
-    # Order: ingest first, the three independent checks in parallel, anomalies last.
+    # Ingest first, the three checks in parallel, anomalies last.
     checks = [completeness(), duplicates(), kpi_volume()]
     ingest() >> checks
     checks >> kpi_anomalies()
 
 
-# Deliberately NOT behind `if __name__ == "__main__":`. Airflow imports this file and only
-# picks up DAGs that exist at module level, so this call has to run on import.
+# Not behind `if __name__ == "__main__":`: Airflow only finds DAGs created on import.
 dq_monitor()

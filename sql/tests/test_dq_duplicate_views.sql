@@ -1,6 +1,6 @@
 -- Tests for the uniqueness check: the drill-down views (05_create_dq_duplicate_views.sql)
--- against the results of check_duplicates.py (dq_duplicate_result, 06_...).
--- Python and SQL compute duplicates independently, so these tests cross-check both.
+-- against the results of check_duplicates.py (dq_duplicate_result); Python and SQL count
+-- duplicates separately, so the tests compare both.
 -- Every row is one test; all rows should have ok = true.
 
 SELECT 'key: event_key is nooit leeg (NULL-veilig)' AS test,

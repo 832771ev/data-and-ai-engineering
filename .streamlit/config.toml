@@ -1,0 +1,10 @@
+# Streamlit settings for app/streamlit_app.py (read from the folder where you start streamlit: the project root).
+
+[browser]
+# No usage statistics to Streamlit.
+gatherUsageStats = false
+
+[server]
+# Only reachable on this machine.
+address = "localhost"
+port = 8501

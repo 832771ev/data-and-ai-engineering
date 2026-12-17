@@ -31,7 +31,7 @@ x-airflow-common: &airflow-common
     - ../data:/opt/airflow/data
     - ../src:/opt/airflow/src
     - ../sql:/opt/airflow/sql:ro         # read by src/database/setup_database.py
-    - ../config:/opt/airflow/config:ro   # read by src/common/config.py (pipeline_config.yaml)
+    - ../config:/opt/airflow/config:ro   # pipeline_config.yaml (src/common/config.py) and the CSVs for setup_database.py
 
 services:
   postgres:

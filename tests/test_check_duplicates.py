@@ -20,14 +20,11 @@ class TestCheckDuplicates(unittest.TestCase):
         """
         The same event loaded more than once counts as an exact duplicate.
 
-        This check identifies events that appear multiple times in the table.
-        The copies may have different load metadata (source_file and _ingested_at),
-        but the event data itself is identical. These metadata fields should be
-        ignored when comparing events. Otherwise, a reloaded event would be
-        incorrectly flagged as a conflicting duplicate.
+        The copies differ only in load metadata (source_file, _ingested_at), which is
+        ignored when comparing content.
         """
 
-        # Arrange: event 1 loaded twice from two different files, event 2 loaded once. 3 rows in total, representing 2 unique events.
+        # Arrange: event 1 loaded twice from two files, event 2 once: 3 rows, 2 unique events.
         event_time = pd.Timestamp("2026-11-20 10:15", tz="UTC")
         first_load = pd.Timestamp("2026-11-23 18:41", tz="UTC")
         second_load = pd.Timestamp("2026-11-23 19:01", tz="UTC")

@@ -1,5 +1,5 @@
 -- Power BI star schema (views): dim_hour, dim_event, fact_completeness, fact_duplicates.
--- Only countable columns; percentages are DAX measures and model notes are in README.md.
+-- Only countable columns; percentages are DAX measures (see README.md).
 CREATE SCHEMA IF NOT EXISTS reporting;
 
 -- Recreate the views (CREATE OR REPLACE cannot change columns).

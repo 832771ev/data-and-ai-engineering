@@ -1,8 +1,8 @@
-# Tunable settings of the DQ and KPI pipeline, read by src/common/config.py.
-# Every setting has a default in code: a missing file or key falls back to it.
-# Unknown keys and invalid values give a clear error at start-up (typo protection).
+# Settings of the DQ and KPI pipeline, read by src/common/config.py.
+# Every setting has a default in code, used when the file or key is missing.
+# Unknown keys and invalid values give an error at start-up.
 #
-# Not here, on purpose:
+# Not in this file:
 #   - database connection and passwords  -> .env / docker-compose (secrets)
 #   - DQ rules, severity, KPI settings   -> database tables (used in SQL and Power BI)
 #   - event key (KEY_COLUMNS)            -> src/common/tealium.py (contract, also used in SQL)

@@ -1,38 +1,52 @@
 -- Power BI views for the KPI module: dim_kpi_combination, fact_kpi_timeline/events/anomalies.
--- Labels: '(n.v.t.)' = not split for this event, '(leeg)' = split but value not filled.
+-- Labels per field: '(n.v.t.)' = the event is not split by this field (kpi_group_by),
+-- '(leeg)' = split by this field but the value is not filled.
 
--- Recreate the views; remove the old 3-argument key function.
+-- Recreate the views (CREATE OR REPLACE cannot change columns).
 DROP VIEW IF EXISTS reporting.fact_kpi_timeline;
 DROP VIEW IF EXISTS reporting.fact_kpi_events;
 DROP VIEW IF EXISTS reporting.fact_kpi_anomalies;
 DROP VIEW IF EXISTS reporting.dim_kpi_combination;
-DROP FUNCTION IF EXISTS reporting.kpi_combination_key(text, text, text);
 
--- Technical key, e.g. purchase_schade_personenauto or page_view_nvt_nvt (hide it in Power BI).
--- Spaces become '-', empty becomes 'leeg', not split becomes 'nvt'.
+-- Is the event split by business_line / product_name? (see kpi_event_setting)
+CREATE OR REPLACE FUNCTION reporting.kpi_splits_business_line(kpi_group_by text)
+RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+    SELECT kpi_group_by IN ('business_line', 'business_line_product')
+$$;
+
+CREATE OR REPLACE FUNCTION reporting.kpi_splits_product(kpi_group_by text)
+RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+    SELECT kpi_group_by = 'business_line_product'
+$$;
+
+-- Technical key, e.g. purchase_schade_personenauto, mail_newsletter_schade_nvt or
+-- page_view_nvt_nvt (hide it in Power BI).
+-- Spaces become '-', empty becomes 'leeg', not split by that field becomes 'nvt'.
 CREATE OR REPLACE FUNCTION reporting.kpi_combination_key(
-    event_name text, business_line text, product_name text, grouped boolean)
+    event_name text, business_line text, product_name text, kpi_group_by text)
 RETURNS text LANGUAGE sql IMMUTABLE AS $$
     SELECT concat_ws('_',
         replace(event_name, ' ', '-'),
-        CASE WHEN grouped THEN replace(coalesce(nullif(business_line, ''), 'leeg'), ' ', '-') ELSE 'nvt' END,
-        CASE WHEN grouped THEN replace(coalesce(nullif(product_name,  ''), 'leeg'), ' ', '-') ELSE 'nvt' END)
+        CASE WHEN reporting.kpi_splits_business_line(kpi_group_by)
+             THEN replace(coalesce(nullif(business_line, ''), 'leeg'), ' ', '-') ELSE 'nvt' END,
+        CASE WHEN reporting.kpi_splits_product(kpi_group_by)
+             THEN replace(coalesce(nullif(product_name,  ''), 'leeg'), ' ', '-') ELSE 'nvt' END)
 $$;
 
--- Readable label for business_line / product_name in reports.
-CREATE OR REPLACE FUNCTION reporting.kpi_label(value text, grouped boolean)
+-- Readable label for business_line / product_name; split = the event is split by this field.
+CREATE OR REPLACE FUNCTION reporting.kpi_label(value text, split boolean)
 RETURNS text LANGUAGE sql IMMUTABLE AS $$
-    SELECT CASE WHEN NOT grouped THEN '(n.v.t.)' ELSE coalesce(nullif(value, ''), '(leeg)') END
+    SELECT CASE WHEN NOT split THEN '(n.v.t.)' ELSE coalesce(nullif(value, ''), '(leeg)') END
 $$;
 
 -- One row per combination ever seen.
 CREATE VIEW reporting.dim_kpi_combination AS
 SELECT DISTINCT
-    reporting.kpi_combination_key(event_name, business_line, product_name, group_by_business_line_product) AS combination_key,
+    reporting.kpi_combination_key(event_name, business_line, product_name, kpi_group_by) AS combination_key,
     event_name,
-    reporting.kpi_label(business_line, group_by_business_line_product) AS business_line,
-    reporting.kpi_label(product_name, group_by_business_line_product)  AS product_name,
-    group_by_business_line_product
+    reporting.kpi_label(business_line, reporting.kpi_splits_business_line(kpi_group_by)) AS business_line,
+    reporting.kpi_label(product_name, reporting.kpi_splits_product(kpi_group_by))        AS product_name,
+    kpi_group_by
 FROM public.kpi_event_volume;
 
 -- Drill-down: where did the events of a combination happen?
@@ -40,10 +54,10 @@ CREATE VIEW reporting.fact_kpi_events AS
 SELECT
     (event_hour AT TIME ZONE 'UTC')                 AS event_hour_utc,
     (event_hour AT TIME ZONE 'Europe/Amsterdam')    AS event_hour_local,
-    reporting.kpi_combination_key(event_name, business_line, product_name, group_by_business_line_product) AS combination_key,
+    reporting.kpi_combination_key(event_name, business_line, product_name, kpi_group_by) AS combination_key,
     event_name,
-    reporting.kpi_label(business_line, group_by_business_line_product) AS business_line,
-    reporting.kpi_label(product_name, group_by_business_line_product)  AS product_name,
+    reporting.kpi_label(business_line, reporting.kpi_splits_business_line(kpi_group_by)) AS business_line,
+    reporting.kpi_label(product_name, reporting.kpi_splits_product(kpi_group_by))        AS product_name,
     coalesce(domain, '(leeg)')                      AS domain,
     coalesce(page_path, '(leeg)')                   AS page_path,
     coalesce(domain, '') || coalesce(page_path, '') AS page,
@@ -60,7 +74,7 @@ WITH hours AS (
 ),
 volume AS (
     SELECT event_hour,
-           reporting.kpi_combination_key(event_name, business_line, product_name, group_by_business_line_product) AS combination_key,
+           reporting.kpi_combination_key(event_name, business_line, product_name, kpi_group_by) AS combination_key,
            sum(unique_events) AS unique_events
     FROM public.kpi_event_volume
     WHERE event_hour IS NOT NULL
@@ -68,7 +82,7 @@ volume AS (
 ),
 anomaly AS (
     SELECT event_hour,
-           reporting.kpi_combination_key(event_name, business_line, product_name, group_by_business_line_product) AS combination_key,
+           reporting.kpi_combination_key(event_name, business_line, product_name, kpi_group_by) AS combination_key,
            anomaly_type
     FROM public.kpi_anomaly
 )
@@ -91,10 +105,10 @@ CREATE VIEW reporting.fact_kpi_anomalies AS
 SELECT
     (event_hour AT TIME ZONE 'UTC')                 AS event_hour_utc,
     (event_hour AT TIME ZONE 'Europe/Amsterdam')    AS event_hour_local,
-    reporting.kpi_combination_key(event_name, business_line, product_name, group_by_business_line_product) AS combination_key,
+    reporting.kpi_combination_key(event_name, business_line, product_name, kpi_group_by) AS combination_key,
     event_name,
-    reporting.kpi_label(business_line, group_by_business_line_product) AS business_line,
-    reporting.kpi_label(product_name, group_by_business_line_product)  AS product_name,
+    reporting.kpi_label(business_line, reporting.kpi_splits_business_line(kpi_group_by)) AS business_line,
+    reporting.kpi_label(product_name, reporting.kpi_splits_product(kpi_group_by))        AS product_name,
     anomaly_type,
     actual_events,
     baseline_events,

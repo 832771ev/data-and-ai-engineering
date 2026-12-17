@@ -13,6 +13,7 @@ data-and-ai-engineering/
 ├── uv.lock                   # Exacte versies van alle pakketten (gegenereerd door uv)
 ├── .python-version           # Python-versie (3.12, gelijk aan Docker)
 ├── requirements.txt          # Gegenereerd uit uv.lock voor de Docker-image
+├── app/                      # Streamlit-dashboard op de reporting-views
 ├── config/                   # Configuration files
 ├── data/                     # Data storage and management
 ├── src/                      # Source code modules
@@ -21,6 +22,21 @@ data-and-ai-engineering/
 ├── tests/                    # Testing suite
 └── deployment/               # Infrastructure and deployment
 ```
+
+## Dashboard (Streamlit)
+
+Een lokale webpagina op dezelfde views als Power BI (schema `reporting`). Postgres moet draaien
+(`docker compose up -d` in `deployment/`) en `.env` moet naar `localhost:5433` wijzen.
+
+```bash
+uv run --group app streamlit run app/streamlit_app.py
+```
+
+Open daarna http://localhost:8501. Pagina's: **Overzicht** (kerncijfers en trend per uur),
+**Datakwaliteit** (lege verplichte waarden en dubbele rijen), **KPI-monitoring** (verloop per
+combinatie, afwijkingen en een drill-down naar pagina's) en **Pipeline-runs** (elke run van elke
+job, met status en foutmelding). Streamlit zit in de dependency group
+`app`, dus niet in `requirements.txt` of de Docker-image.
 
 ## Getting Started
 

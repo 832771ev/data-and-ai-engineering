@@ -21,14 +21,10 @@ class TestCheckEvents(unittest.TestCase):
         """
         Both NULL and empty strings count as missing values.
 
-        Tealium may send a field as NULL or as an empty string. In both cases,
-        the field has no usable value and should be counted as missing.
-
-        Treating them differently would inflate completeness scores and hide
-        missing data.
+        Tealium sends an empty field as NULL or as an empty string; both have no usable value.
         """
 
-        # Arrange: 4 page_views in the same hour; 1 NULL and 1 empty string, resulting in 2 out of 4 missing values.
+        # Arrange: 4 page_views in one hour; 1 NULL and 1 empty string: 2 of 4 missing.
         hour = pd.Timestamp("2026-11-20 10:00", tz="UTC")
         raw = pd.DataFrame({
             "event_name": ["page_view", "page_view", "page_view", "page_view"],

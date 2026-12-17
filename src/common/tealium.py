@@ -9,3 +9,12 @@ KEY_COLUMNS = ["tealium_visitor_id", "tealium_session_id", "event_name", "tealiu
 
 # Added by the ingestion, not by Tealium: differs between copies of the same event.
 LOAD_METADATA = ["source_file", "_ingested_at"]
+
+# How a KPI event is split when counting (column "KPI group by" in the DQ matrix):
+# value -> raw columns the event is split by. A product belongs to a business line, so
+# there is no "product only".
+KPI_GROUP_BY = {
+    "none": [],
+    "business_line": ["site_business_line"],
+    "business_line_product": ["site_business_line", "site_product_name"],
+}

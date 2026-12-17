@@ -1,5 +1,4 @@
--- Checked requirements with their severity; KPI events can be more severe.
--- The severity is stored with each result at check time, so history stays correct.
+-- Checked requirements with their severity; a KPI event can have a higher severity.
 CREATE TABLE IF NOT EXISTS public.dq_requirement (
     requirement_id        SMALLINT     PRIMARY KEY,
     code                  VARCHAR(20)  NOT NULL UNIQUE,
@@ -8,7 +7,7 @@ CREATE TABLE IF NOT EXISTS public.dq_requirement (
     severity_other_event  VARCHAR(10)  NOT NULL   -- critical | warning
 );
 
--- Fill or update the requirements (this file is the source of truth).
+-- Fill or update the requirements.
 INSERT INTO public.dq_requirement
     (requirement_id, code, description, severity_kpi_event, severity_other_event) VALUES
     (1, 'non_nullable', 'Must always be filled',         'critical', 'critical'),
@@ -17,7 +16,8 @@ ON CONFLICT (requirement_id) DO UPDATE SET
     severity_kpi_event   = EXCLUDED.severity_kpi_event,
     severity_other_event = EXCLUDED.severity_other_event;
 
--- DQ rules per event_name and parameter; only checked rules (non_nullable, required) are loaded.
+-- DQ rules per event_name and parameter. Filled by setup_database.py from
+-- config/dq_event_parameter_rules.csv, only the requirements in dq_requirement.
 CREATE TABLE IF NOT EXISTS public.dq_event_parameter_rules (
     event_name      VARCHAR(100) NOT NULL,
     kpi_event       BOOLEAN      NOT NULL,
@@ -25,7 +25,3 @@ CREATE TABLE IF NOT EXISTS public.dq_event_parameter_rules (
     requirement_id  SMALLINT     NOT NULL REFERENCES dq_requirement (requirement_id),
     PRIMARY KEY (event_name, parameter)
 );
-
--- Remove objects from earlier versions (replaced by the severity columns in dq_requirement).
-DROP VIEW  IF EXISTS public.dq_event_parameter_severity;
-DROP TABLE IF EXISTS public.dq_severity;

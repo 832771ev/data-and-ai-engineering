@@ -1,4 +1,4 @@
--- Recreate the drill-down views of the uniqueness check (counting per hour: check_duplicates.py).
+-- Drill-down views for the uniqueness check (check_duplicates.py); recreated on every setup.
 DROP VIEW IF EXISTS public.v_dq_duplicate_events;
 DROP VIEW IF EXISTS public.v_tealium_event_key;
 

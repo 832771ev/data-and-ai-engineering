@@ -8,6 +8,7 @@ Usage:
     python src/data_validation/check_dq_rules.py          # only what is new since the last run
     python src/data_validation/check_dq_rules.py --full   # ignore the watermark: check all hours
 """
+import logging
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -18,24 +19,25 @@ from sqlalchemy import Connection
 # Run as a script: make src/ importable
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common.incremental import (OVERLAP, get_engine, hour_label, raw_columns,  # noqa: E402
-                                run_incremental, select_columns)
+from common.incremental import (OVERLAP, hour_label, raw_columns, run_incremental,  # noqa: E402
+                                select_columns)
+from common.log import setup_logging  # noqa: E402
+from common.run_log import RunStats, run_tracked  # noqa: E402
+
+logger = logging.getLogger(__name__)
 
 # Job name (watermark) and result table of this check.
 JOB = "dq_check"
 RESULT_TABLE = "dq_check_result"
 
-# Only these requirements demand a filled value; the others may be empty.
-CHECKED_REQUIREMENTS = ("non_nullable", "required")
 
 
 def load_rules(conn: Connection) -> pd.DataFrame:
     """
-    Load the current rules, with their requirement code and severity.
+    Load the rules, with their requirement code and severity.
 
-    The severity depends on the event: the same empty parameter can be a "warning" on an
-    ordinary event and "critical" on a KPI event. That decision is made here, in SQL, so the
-    check itself doesn't have to care.
+    The table only holds checked requirements (non_nullable, required). The severity depends
+    on whether the event is a KPI event.
 
     Args:
         conn: An open database connection.
@@ -57,9 +59,8 @@ def check_events(raw: pd.DataFrame, rules: pd.DataFrame) -> pd.DataFrame:
     """
     Count the empty values per event hour x event_name x parameter.
 
-    "Empty" means NULL *or* an empty string. Tealium sends both, and from a data-quality
-    point of view there's no difference. A parameter that doesn't exist as a column at all
-    counts as empty for every event, because, well, it's not there.
+    "Empty" means NULL or an empty string. A parameter that is not a column in the raw
+    table counts as empty for every event.
 
     Args:
         raw: Raw events with at least tealium_timestamp_utc and event_name.
@@ -71,12 +72,10 @@ def check_events(raw: pd.DataFrame, rules: pd.DataFrame) -> pd.DataFrame:
     """
     events = raw.replace("", None)  # empty text counts as missing; replace() returns a copy
     events["event_hour"] = pd.to_datetime(events["tealium_timestamp_utc"], utc=True).dt.floor("h")
-    checked_rules = rules[rules["requirement"].isin(CHECKED_REQUIREMENTS)]
 
     results = []
     for (event_hour, event_name), hour_events in events.groupby(["event_hour", "event_name"], dropna=False):
-        # "Join" on event_name: the rules that belong to this event
-        event_rules = checked_rules[checked_rules["event_name"] == event_name]
+        event_rules = rules[rules["event_name"] == event_name]
 
         for rule in event_rules.itertuples():
             if rule.parameter in hour_events.columns:
@@ -104,8 +103,7 @@ def unknown_events(raw: pd.DataFrame, rules: pd.DataFrame) -> pd.Series:
     """
     Find event_names in the data that have no rule at all.
 
-    These events aren't checked, and that's easy to miss. A brand-new event shows up, no one
-    adds rules for it, and the dashboard stays green. This function makes them visible.
+    These events are not checked; logging them makes a new event without rules visible.
 
     Args:
         raw: Raw events with an event_name column.
@@ -118,37 +116,46 @@ def unknown_events(raw: pd.DataFrame, rules: pd.DataFrame) -> pd.Series:
     return raw.loc[has_no_rule, "event_name"].fillna("<leeg>").value_counts()
 
 
-def run_checks(conn: Connection, full: bool = False, overlap: timedelta = OVERLAP) -> pd.DataFrame:
+def run_checks(conn: Connection, full: bool = False, overlap: timedelta = OVERLAP,
+               run: RunStats | None = None) -> pd.DataFrame:
     """
     Do one incremental completeness run in the given transaction.
 
-    Only event_name and the rule parameters that actually exist as raw columns are read.
-    After the run, a short summary per hour is printed, plus a list of event_names that had
-    no rules (and so weren't checked).
+    Only event_name and the rule parameters that exist as raw columns are read. Logs a
+    summary per hour, and a warning with the event_names without rules.
 
     Args:
         conn: An open database connection (inside a transaction).
         full: Ignore the watermark and check every hour.
         overlap: How far before the watermark to start reading again.
+        run: Run record to fill for pipeline_run_log, if any.
 
     Returns:
         The result rows written to dq_check_result (empty if there was nothing new).
     """
     rules = load_rules(conn)
     parameters = sorted(set(rules["parameter"]) & raw_columns(conn))
+    logger.info("[%s] %s rule(s) loaded; %s parameter column(s) present in the raw table.",
+                JOB, len(rules), len(parameters))
     raw, result = run_incremental(conn, JOB, RESULT_TABLE, lambda raw_events: check_events(raw_events, rules),
                                   full=full, overlap=overlap,
-                                  select=select_columns(["event_name", *parameters]))
+                                  select=select_columns(["event_name", *parameters]), run=run)
     if result.empty:
         return result
 
     for hour, hour_result in result.groupby("event_hour", dropna=False):
         event_count = hour_result.drop_duplicates("event_name")["total_events"].sum()
         failed_checks = (hour_result["status"] == "fail").sum()
-        print(f"  {hour_label(hour)}: {event_count} events, {failed_checks} of {len(hour_result)} checks failed")
+        logger.info("[%s] %s: %s events, %s of %s checks failed",
+                    JOB, hour_label(hour), event_count, failed_checks, len(hour_result))
+    failed_total = int((result["status"] == "fail").sum())
     unknown = unknown_events(raw, rules)
     if not unknown.empty:
-        print(f"  event_names without rules (not checked): {unknown.to_dict()}")
+        logger.warning("[%s] event_names without rules (not checked): %s", JOB, unknown.to_dict())
+    if run:
+        run.details = f"{failed_total} of {len(result)} checks failed"
+        if not unknown.empty:
+            run.details += f"; {len(unknown)} event_name(s) without rules"
     return result
 
 
@@ -158,9 +165,8 @@ def main() -> None:
 
     Pass --full on the command line to ignore the watermark and check all hours.
     """
-    engine = get_engine()
-    with engine.begin() as conn:
-        run_checks(conn, full="--full" in sys.argv)
+    setup_logging()
+    run_tracked(JOB, lambda conn, run: run_checks(conn, full="--full" in sys.argv, run=run))
 
 
 if __name__ == "__main__":

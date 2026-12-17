@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS public.dq_check_result (
 );
 
 -- Watermark per job: up to which _ingested_at the raw table has been processed.
--- Moved forward in the same transaction as the results (see src/common/incremental.py).
+-- Updated in the same transaction as the results (src/common/incremental.py).
 CREATE TABLE IF NOT EXISTS public.dq_watermark (
     job               VARCHAR(50)  PRIMARY KEY,   -- dq_check | dq_duplicates | kpi_volume
     last_ingested_at  TIMESTAMPTZ  NOT NULL,      -- max(_ingested_at) of the last processed run

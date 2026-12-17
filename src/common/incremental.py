@@ -8,9 +8,13 @@ completely and their previous results are replaced.
 This prevents duplicate results and ensures that late-arriving data is
 included in the next check.
 """
+from __future__ import annotations
+
+import logging
 import os
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 from urllib.parse import quote_plus
 
 import pandas as pd
@@ -18,6 +22,11 @@ from dotenv import load_dotenv
 from sqlalchemy import Connection, Engine, create_engine, text
 
 from common.config import load_config
+
+if TYPE_CHECKING:   # only for the type hint; run_log imports this module itself
+    from common.run_log import RunStats
+
+logger = logging.getLogger(__name__)
 
 # Re-read this far before the watermark, so rows that became visible late are not missed.
 # Set in config/pipeline_config.yaml (incremental.overlap_minutes).
@@ -211,7 +220,8 @@ def load_raw_for_hours(conn: Connection, hours: list[datetime | None], select: s
 
 def run_incremental(conn: Connection, job: str, result_table: str,
                     check: Callable[[pd.DataFrame], pd.DataFrame], full: bool = False,
-                    overlap: timedelta = OVERLAP, select: str = "t.*") -> tuple[pd.DataFrame, pd.DataFrame]:
+                    overlap: timedelta = OVERLAP, select: str = "t.*",
+                    run: RunStats | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
     Run one incremental check.
 
@@ -232,35 +242,47 @@ def run_incremental(conn: Connection, job: str, result_table: str,
         full: Check all hours instead of only new data.
         overlap: How far back to recheck before the last processed point.
         select: Columns to read from the raw data.
+        run: Run record to fill for pipeline_run_log (see common/run_log.py), if any.
     """
     watermark = None if full else get_watermark(conn, job)
     until = max_ingested_at(conn)  # fixed upper bound: rows arriving during the run go to the next run
 
     if until is None:
-        print(f"[{job}] Raw table is empty.")
+        logger.warning("[%s] Raw table is empty, nothing to check.", job)
+        if run:
+            run.status = "skipped"
         return pd.DataFrame(), pd.DataFrame()
     if watermark is not None and until <= watermark:
-        print(f"[{job}] Nothing new since {watermark:%Y-%m-%d %H:%M:%S}.")
+        logger.info("[%s] Nothing new since watermark %s.", job, f"{watermark:%Y-%m-%d %H:%M:%S}")
+        if run:
+            run.status, run.watermark_to = "skipped", watermark
         return pd.DataFrame(), pd.DataFrame()
 
     # Check the affected hours completely, reading only the columns the check needs
     since = None if watermark is None else watermark - overlap
+    logger.info("[%s] Reading rows ingested %s up to %s (watermark %s, overlap %s, full=%s).",
+                job, "from the start" if since is None else f"after {since:%Y-%m-%d %H:%M:%S}",
+                f"{until:%Y-%m-%d %H:%M:%S}", watermark, overlap, full)
     hours = hours_to_check(conn, since, until)
     raw = load_raw_for_hours(conn, hours, select)
+    logger.info("[%s] %s event hour(s) to recalculate, %s raw row(s) read.", job, len(hours), len(raw))
     result = check(raw)
 
     # Replace the results of those hours (event_hour is indexed) and move the watermark
-    conn.execute(text(f"""
+    deleted = conn.execute(text(f"""
         DELETE FROM {result_table}
         WHERE event_hour = ANY(CAST(:hours AS timestamptz[])) OR (:include_null AND event_hour IS NULL)
-    """), hour_params(hours))
+    """), hour_params(hours)).rowcount
     if not result.empty:
         result.to_sql(result_table, conn, schema="public", if_exists="append", index=False,
                       method="multi", chunksize=1000)
     set_watermark(conn, job, until)
+    logger.info("[%s] %s: %s old row(s) replaced by %s new row(s); watermark moved to %s.",
+                job, result_table, deleted, len(result), f"{until:%Y-%m-%d %H:%M:%S}")
 
-    print(f"[{job}] Ingested {'from the start' if since is None else f'after {since:%Y-%m-%d %H:%M:%S}'}"
-          f" up to {until:%Y-%m-%d %H:%M:%S}: {len(hours)} event hour(s) checked")
+    if run:
+        run.watermark_from, run.watermark_to = since, until
+        run.hours_checked, run.rows_read, run.rows_written = len(hours), len(raw), len(result)
     return raw, result
 
 

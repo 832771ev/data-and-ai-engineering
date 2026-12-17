@@ -18,6 +18,11 @@ dependencies = [
 ]
 
 [dependency-groups]
+# Streamlit-dashboard (app/): alleen op aanvraag, niet in de Docker-image en niet in requirements.txt.
+# Starten: uv run --group app streamlit run app/streamlit_app.py
+app = [
+    "streamlit>=1.68",          # lokale webpagina op de reporting-views
+]
 # Alleen lokaal (uv sync installeert deze standaard), niet in de Docker-image
 dev = [
     "ipykernel>=7.0",           # maakt van .venv een kernel voor notebooks in VS Code

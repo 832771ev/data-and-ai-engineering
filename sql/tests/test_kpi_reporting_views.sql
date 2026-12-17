@@ -13,11 +13,13 @@ SELECT 'dim_kpi_combination: combination_key is uniek',
        NOT EXISTS (SELECT 1 FROM reporting.dim_kpi_combination GROUP BY combination_key HAVING count(*) > 1)
 
 UNION ALL
-SELECT 'combination_key: opbouw met _ zonder spaties, nvt als niet gegroepeerd',
-       reporting.kpi_combination_key('purchase', 'schade', 'auto', true) = 'purchase_schade_auto'
-   AND reporting.kpi_combination_key('purchase', NULL, '', true) = 'purchase_leeg_leeg'
-   AND reporting.kpi_combination_key('purchase', 'schade', 'inboedel opstal', true) = 'purchase_schade_inboedel-opstal'
-   AND reporting.kpi_combination_key('page_view', NULL, NULL, false) = 'page_view_nvt_nvt'
+SELECT 'combination_key: opbouw met _ zonder spaties, nvt per veld dat niet gesplitst wordt',
+       reporting.kpi_combination_key('purchase', 'schade', 'auto', 'business_line_product') = 'purchase_schade_auto'
+   AND reporting.kpi_combination_key('purchase', NULL, '', 'business_line_product') = 'purchase_leeg_leeg'
+   AND reporting.kpi_combination_key('purchase', 'schade', 'inboedel opstal', 'business_line_product') = 'purchase_schade_inboedel-opstal'
+   AND reporting.kpi_combination_key('mail_newsletter', 'schade', NULL, 'business_line') = 'mail_newsletter_schade_nvt'
+   AND reporting.kpi_combination_key('mail_newsletter', NULL, NULL, 'business_line') = 'mail_newsletter_leeg_nvt'
+   AND reporting.kpi_combination_key('page_view', NULL, NULL, 'none') = 'page_view_nvt_nvt'
    AND NOT EXISTS (SELECT 1 FROM reporting.dim_kpi_combination WHERE combination_key LIKE '% %')
 
 UNION ALL
@@ -29,11 +31,26 @@ SELECT 'labels: (n.v.t.) als niet gegroepeerd, (leeg) als niet gevuld',
    AND reporting.kpi_label('schade', true) = 'schade'
 
 UNION ALL
-SELECT 'instelling: niet-gegroepeerde events hebben één combinatie met nvt',
+SELECT 'instelling: kpi_group_by in de telling komt overeen met kpi_event_setting',
        NOT EXISTS (SELECT 1 FROM reporting.dim_kpi_combination c
                    JOIN kpi_event_setting s ON s.event_name = c.event_name
-                   WHERE NOT s.group_by_business_line_product
-                     AND c.combination_key <> c.event_name || '_nvt_nvt')
+                   WHERE c.kpi_group_by <> s.kpi_group_by)
+
+UNION ALL
+SELECT 'instelling: nvt precies bij de velden die niet gesplitst worden',
+       NOT EXISTS (SELECT 1 FROM reporting.dim_kpi_combination
+                   WHERE (business_line = '(n.v.t.)') <> (kpi_group_by = 'none')
+                      OR (product_name  = '(n.v.t.)') <> (kpi_group_by <> 'business_line_product'))
+
+UNION ALL
+SELECT 'instelling: events met kpi_group_by none hebben één combinatie',
+       NOT EXISTS (SELECT 1 FROM reporting.dim_kpi_combination
+                   WHERE kpi_group_by = 'none' AND combination_key <> event_name || '_nvt_nvt')
+
+UNION ALL
+SELECT 'instelling: elk KPI-event uit de regels heeft een kpi_group_by',
+       NOT EXISTS (SELECT event_name FROM dq_event_parameter_rules GROUP BY event_name HAVING bool_or(kpi_event)
+                   EXCEPT SELECT event_name FROM kpi_event_setting)
 
 UNION ALL
 SELECT 'dim_kpi_combination: elk event bestaat in dim_event',

@@ -146,3 +146,25 @@ Table `load_log`: one row per Parquet file loaded into `tealium_ingestion_raw`. 
 | source_file | TEXT        | Name of the loaded Parquet file, e.g. tealium_ingestion_2026-11-23.parquet. Primary key. |
 | row_count   | INTEGER     | Number of rows loaded from the file.                             |
 | loaded_at   | TIMESTAMPTZ | Moment the file was loaded.                                      |
+
+## Pipeline run log
+
+Table `pipeline_run_log`: one row per run of a job (`src/common/run_log.py`), including skipped and failed runs.
+Written in its own transaction, so a failed run is recorded even though its own changes are rolled back.
+Reporting view: `reporting.fact_pipeline_runs` (local times and `duration_seconds`).
+
+| Column Name    | Data Type   | Description                                                                 |
+| -------------- | ----------- | --------------------------------------------------------------------------- |
+| run_log_id     | BIGINT      | Sequence number. Primary key.                                               |
+| job            | VARCHAR(50) | ingest, dq_check, dq_duplicates, kpi_volume or kpi_anomalies.               |
+| run_id         | TEXT        | Airflow dag run id, or `manual` when started from the command line.         |
+| status         | VARCHAR(10) | success, skipped (nothing new to process) or failed.                        |
+| started_at     | TIMESTAMPTZ | Start of the run.                                                           |
+| finished_at    | TIMESTAMPTZ | End of the run.                                                             |
+| watermark_from | TIMESTAMPTZ | Rows ingested after this moment were read (watermark minus overlap).        |
+| watermark_to   | TIMESTAMPTZ | Rows ingested up to this moment were read (the new watermark).              |
+| hours_checked  | INTEGER     | Number of event hours (re)calculated.                                       |
+| rows_read      | INTEGER     | Number of raw rows read.                                                    |
+| rows_written   | INTEGER     | Result rows written; for `ingest` the number of rows loaded.                |
+| details        | TEXT        | Short summary, e.g. failed checks, anomaly counts or failed files.          |
+| error_message  | TEXT        | Error type and first line of the message when the run failed.               |

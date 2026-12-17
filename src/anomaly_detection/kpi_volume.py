@@ -1,14 +1,15 @@
 """KPI volume: how many unique KPI events happened, per hour and per combination?
 
-A "combination" is event_name + business_line + product_name, and we also keep the domain
-and page_path so you can drill down to where it happened. This is the input for the anomaly
-detection in kpi_anomalies.py. It runs incrementally on `_ingested_at` and writes to
+A combination is event_name + business_line + product_name; domain and page_path are kept
+for the drill-down. Which fields an event is split by comes from kpi_event_setting.
+Input for kpi_anomalies.py. Runs incrementally on `_ingested_at` and writes to
 kpi_event_volume.
 
 Usage:
     python src/anomaly_detection/kpi_volume.py          # only what is new since the last run
     python src/anomaly_detection/kpi_volume.py --full   # ignore the watermark: count all hours
 """
+import logging
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -19,8 +20,12 @@ from sqlalchemy import Connection
 # Run as a script: make src/ importable
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common.incremental import OVERLAP, get_engine, hour_label, run_incremental, select_columns  # noqa: E402
-from common.tealium import KEY_COLUMNS  # noqa: E402
+from common.incremental import OVERLAP, hour_label, run_incremental, select_columns  # noqa: E402
+from common.log import setup_logging  # noqa: E402
+from common.run_log import RunStats, run_tracked  # noqa: E402
+from common.tealium import KEY_COLUMNS, KPI_GROUP_BY  # noqa: E402
+
+logger = logging.getLogger(__name__)
 
 # Job name (watermark) and result table of this module.
 JOB = "kpi_volume"
@@ -34,46 +39,46 @@ GROUP_COLUMNS = {
     "dom_domain": "domain",
     "dom_page_path": "page_path",
 }
-# Flag column: is this event split by business_line + product_name?
-GROUPED = "group_by_business_line_product"
+# Setting column: how is this event split? (none | business_line | business_line_product)
+GROUP_BY = "kpi_group_by"
 # Columns of the result table, in order.
-RESULT_COLUMNS = ["event_hour", "event_name", "business_line", "product_name", GROUPED,
+RESULT_COLUMNS = ["event_hour", "event_name", "business_line", "product_name", GROUP_BY,
                   "domain", "page_path", "unique_events"]
 
 
-def load_kpi_settings(conn: Connection) -> dict[str, bool]:
+def load_kpi_settings(conn: Connection) -> dict[str, str]:
     """
-    Find the KPI events, and whether each one is split by business_line + product_name.
+    Find the KPI events, and how each one is split when counting.
 
-    Splitting is the default. Some events, like a page_view, fire on pages of every product,
-    and splitting those would turn one healthy signal into dozens of noisy ones. Those are
-    switched off in kpi_event_setting.
+    A KPI event without a setting stops the run.
 
     Args:
         conn: An open database connection.
 
     Returns:
-        A dict event_name -> True (split) or False (count as one whole).
+        A dict event_name -> kpi_group_by (a key of KPI_GROUP_BY).
     """
     query = """
-        SELECT r.event_name, coalesce(bool_and(s.group_by_business_line_product), true) AS grouped
+        SELECT r.event_name, s.kpi_group_by
         FROM dq_event_parameter_rules r
         LEFT JOIN kpi_event_setting s ON s.event_name = r.event_name
-        GROUP BY r.event_name
+        GROUP BY r.event_name, s.kpi_group_by
         HAVING bool_or(r.kpi_event)
     """
     settings = pd.read_sql(query, conn)
-    return dict(zip(settings["event_name"], settings["grouped"]))
+    missing = sorted(settings.loc[settings[GROUP_BY].isna(), "event_name"])
+    if missing:
+        raise ValueError(f"KPI event(s) without a setting in kpi_event_setting: {missing}. "
+                         "Run build_dq_rules.py and setup_database.py.")
+    return dict(zip(settings["event_name"], settings[GROUP_BY]))
 
 
-def count_kpi_events(raw: pd.DataFrame, kpi_settings: dict[str, bool]) -> pd.DataFrame:
+def count_kpi_events(raw: pd.DataFrame, kpi_settings: dict[str, str]) -> pd.DataFrame:
     """
     Count unique KPI events per hour x combination x page.
 
-    Duplicates count once. That's on purpose: the duplicate check already reports them, and
-    we don't want a file that was loaded twice to look like a sudden spike in purchases.
-    Events that are not split get an empty business_line and product_name, so they end up
-    as one combination.
+    Duplicates count once, so a file loaded twice does not look like a spike; the duplicate
+    check reports them. Fields an event is not split by (see KPI_GROUP_BY) are emptied.
 
     Args:
         raw: Raw events with the key columns, the timestamp and the GROUP_COLUMNS.
@@ -89,15 +94,17 @@ def count_kpi_events(raw: pd.DataFrame, kpi_settings: dict[str, bool]) -> pd.Dat
     if kpi_events.empty:
         return pd.DataFrame(columns=RESULT_COLUMNS)
 
-    # Unique events, empty text as NULL, business_line/product removed for non-grouped events
+    # Unique events, empty text as NULL, fields the event is not split by removed
     kpi_events = kpi_events.drop_duplicates(subset=KEY_COLUMNS)
     groups = kpi_events[list(GROUP_COLUMNS)].replace("", None)
-    groups[GROUPED] = groups["event_name"].map(kpi_settings).astype(bool)
-    groups.loc[~groups[GROUPED], ["site_business_line", "site_product_name"]] = None
+    groups[GROUP_BY] = groups["event_name"].map(kpi_settings)
+    for field in KPI_GROUP_BY["business_line_product"]:
+        not_split = ~groups[GROUP_BY].map(lambda group_by: field in KPI_GROUP_BY[group_by])
+        groups.loc[not_split, field] = None
     groups["event_hour"] = pd.to_datetime(kpi_events["tealium_timestamp_utc"], utc=True).dt.floor("h")
 
     # Count per group; NaN/NaT -> None (NULL in the database)
-    result = (groups.groupby(["event_hour", *GROUP_COLUMNS, GROUPED], dropna=False)
+    result = (groups.groupby(["event_hour", *GROUP_COLUMNS, GROUP_BY], dropna=False)
                     .size().reset_index(name="unique_events")
                     .rename(columns=GROUP_COLUMNS))
     for column in ["event_hour", *GROUP_COLUMNS.values()]:
@@ -105,9 +112,10 @@ def count_kpi_events(raw: pd.DataFrame, kpi_settings: dict[str, bool]) -> pd.Dat
     return result[RESULT_COLUMNS]
 
 
-def run_kpi_volume(conn: Connection, full: bool = False, overlap: timedelta = OVERLAP) -> pd.DataFrame:
+def run_kpi_volume(conn: Connection, full: bool = False, overlap: timedelta = OVERLAP,
+                   run: RunStats | None = None) -> pd.DataFrame:
     """
-    Do one incremental volume run in the given transaction, and print a summary per hour.
+    Do one incremental volume run in the given transaction, and log a summary per hour.
 
     Only the event key and the group columns are read from the raw table.
 
@@ -115,6 +123,7 @@ def run_kpi_volume(conn: Connection, full: bool = False, overlap: timedelta = OV
         conn: An open database connection (inside a transaction).
         full: Ignore the watermark and count every hour.
         overlap: How far before the watermark to start reading again.
+        run: Run record to fill for pipeline_run_log, if any.
 
     Returns:
         The result rows written to kpi_event_volume (empty if there was nothing new).
@@ -123,13 +132,15 @@ def run_kpi_volume(conn: Connection, full: bool = False, overlap: timedelta = OV
     _, result = run_incremental(conn, JOB, RESULT_TABLE,
                                 lambda raw_events: count_kpi_events(raw_events, kpi_settings),
                                 full=full, overlap=overlap,
-                                select=select_columns([*KEY_COLUMNS, *GROUP_COLUMNS]))
+                                select=select_columns([*KEY_COLUMNS, *GROUP_COLUMNS]), run=run)
     if result.empty:
         return result
     for hour, hour_result in result.groupby("event_hour", dropna=False):
         combinations = hour_result[["event_name", "business_line", "product_name"]].drop_duplicates()
-        print(f"  {hour_label(hour)}: {hour_result['unique_events'].sum()} KPI events, "
-              f"{len(combinations)} combinations")
+        logger.info("[%s] %s: %s KPI events, %s combinations",
+                    JOB, hour_label(hour), hour_result["unique_events"].sum(), len(combinations))
+    if run:
+        run.details = f"{int(result['unique_events'].sum())} KPI event(s)"
     return result
 
 
@@ -139,9 +150,8 @@ def main() -> None:
 
     Pass --full on the command line to ignore the watermark and count all hours.
     """
-    engine = get_engine()
-    with engine.begin() as conn:
-        run_kpi_volume(conn, full="--full" in sys.argv)
+    setup_logging()
+    run_tracked(JOB, lambda conn, run: run_kpi_volume(conn, full="--full" in sys.argv, run=run))
 
 
 if __name__ == "__main__":
