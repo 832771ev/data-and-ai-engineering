@@ -1,13 +1,16 @@
 """
-Convert the data-quality matrix into a rules file and a KPI settings file.
+Load the data-quality matrix into the tables dq_event_parameter_rules and kpi_event_setting.
 
-The spreadsheet stores requirements in a wide format: one row per event
-and one column per parameter. This script converts it into a row per
-event and parameter, making it easier to use in the data-quality checks.
+The matrix (config/preprocess_dataquality.csv) has one row per event and one column per
+parameter. This script checks it, converts it into one rule per event and parameter, and
+replaces the content of both tables in one transaction.
 
 The first three columns of the matrix are not parameters:
 event name, KPI event (yes/no) and KPI group by (how a KPI event is split
 when counting, see KPI_GROUP_BY in common/tealium.py).
+
+Run after setup_database.py (which creates the tables), and after every change to the matrix.
+After a change to KPI group by, recount with `kpi_volume.py --full`.
 
 Usage:
     python src/data_validation/build_dq_rules.py
@@ -15,22 +18,22 @@ Usage:
 import csv
 import logging
 import sys
+from collections import Counter
 from pathlib import Path
+
+from sqlalchemy import Connection, text
 
 # Run as a script: make src/ importable
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from common.incremental import get_engine  # noqa: E402
 from common.log import setup_logging  # noqa: E402
 from common.tealium import KPI_GROUP_BY  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
-# Source matrix and target files (project root = data-and-ai-engineering).
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-CONFIG_DIR = PROJECT_ROOT / "config"
-SOURCE = CONFIG_DIR / "preprocess_dataquality.csv"
-RULES_TARGET = CONFIG_DIR / "dq_event_parameter_rules.csv"
-KPI_SETTINGS_TARGET = CONFIG_DIR / "kpi_event_setting.csv"
+# Project root/config, or /opt/airflow/config in Docker.
+SOURCE = Path(__file__).resolve().parents[2] / "config" / "preprocess_dataquality.csv"
 
 # The columns before the parameters, in this order.
 LEADING_COLUMNS = ["event name", "KPI event", "KPI group by"]
@@ -43,9 +46,10 @@ REQUIREMENT_MAP = {
     "NOT APPLICABLE": "not_applicable",
 }
 
-# A rule: (event_name, parameter) -> (kpi_event, requirement).
+# All rules from the matrix, one per event and parameter, e.g.
+# {("purchase", "site_product_name"): (True, "required")}: is it a KPI event, and the requirement.
 Rules = dict[tuple[str, str], tuple[bool, str]]
-# KPI settings: event_name -> KPI group by (only KPI events).
+# KPI group by per KPI event, e.g. {"purchase": "business_line_product"}.
 KpiSettings = dict[str, str]
 
 
@@ -73,8 +77,8 @@ def translate_matrix(header: list[str], data_rows: list[list[str]]) -> tuple[Rul
     """
     Convert each cell in the matrix into a requirement code, and read the KPI settings.
 
-    Mistakes stop the script instead of being silently ignored, so incorrect
-    rules never end up in the files. All mistakes are reported at once:
+    Mistakes stop the script before the database is changed, so incorrect
+    rules never end up in the tables. All mistakes are reported at once:
     an unexpected header, a duplicate event, an unknown requirement, an
     unknown KPI group by, or a KPI event split by a field that is
     NOT APPLICABLE for that event. KPI group by is ignored for non-KPI events.
@@ -122,54 +126,53 @@ def translate_matrix(header: list[str], data_rows: list[list[str]]) -> tuple[Rul
         kpi_settings[event_name] = group_by
 
     if errors:
-        sys.exit("The DQ matrix has errors, nothing was written:\n  " + "\n  ".join(errors))
+        sys.exit("The DQ matrix has errors, nothing was loaded:\n  " + "\n  ".join(errors))
     return rules, kpi_settings
 
 
-def write_rules(rules: Rules, target: Path = RULES_TARGET) -> None:
+def load_tables(conn: Connection, rules: Rules, kpi_settings: KpiSettings) -> None:
     """
-    Write the rules as a vertical CSV, creating the folder if needed.
+    Replace the content of dq_event_parameter_rules and kpi_event_setting.
+
+    Only rules with a requirement in dq_requirement (the checked ones) are loaded.
 
     Args:
+        conn: An open database connection (inside a transaction).
         rules: The translated rules.
-        target: Path of the CSV to write.
+        kpi_settings: KPI group by per KPI event.
     """
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("w", encoding="utf-8", newline="") as target_file:
-        writer = csv.writer(target_file)
-        writer.writerow(["event_name", "kpi_event", "parameter", "requirement"])
-        for (event_name, parameter), (is_kpi_event, requirement) in rules.items():
-            writer.writerow([event_name, str(is_kpi_event).lower(), parameter, requirement])
+    requirement_ids = dict(conn.execute(text("SELECT code, requirement_id FROM dq_requirement")).all())
+    rule_rows = [{"event_name": event_name, "kpi_event": is_kpi_event, "parameter": parameter,
+                  "requirement_id": requirement_ids[requirement]}
+                 for (event_name, parameter), (is_kpi_event, requirement) in rules.items()
+                 if requirement in requirement_ids]
+    setting_rows = [{"event_name": event_name, "kpi_group_by": group_by}
+                    for event_name, group_by in kpi_settings.items()]
 
+    conn.execute(text("DELETE FROM dq_event_parameter_rules"))
+    conn.execute(text("""
+        INSERT INTO dq_event_parameter_rules (event_name, kpi_event, parameter, requirement_id)
+        VALUES (:event_name, :kpi_event, :parameter, :requirement_id)
+    """), rule_rows)
+    conn.execute(text("DELETE FROM kpi_event_setting"))
+    conn.execute(text("INSERT INTO kpi_event_setting (event_name, kpi_group_by) VALUES (:event_name, :kpi_group_by)"),
+                 setting_rows)
 
-def write_kpi_settings(kpi_settings: KpiSettings, target: Path = KPI_SETTINGS_TARGET) -> None:
-    """
-    Write the KPI group by per KPI event as a CSV, creating the folder if needed.
-
-    Args:
-        kpi_settings: event_name -> KPI group by.
-        target: Path of the CSV to write.
-    """
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("w", encoding="utf-8", newline="") as target_file:
-        writer = csv.writer(target_file)
-        writer.writerow(["event_name", "kpi_group_by"])
-        writer.writerows(kpi_settings.items())
+    checked = Counter(requirement for _, requirement in rules.values() if requirement in requirement_ids)
+    logger.info("Loaded %s rule(s) into dq_event_parameter_rules: %s", len(rule_rows), dict(checked))
+    logger.info("Loaded %s KPI event(s) into kpi_event_setting: %s",
+                len(setting_rows), dict(Counter(kpi_settings.values())))
 
 
 def main() -> None:
     """
-    Script entry point: read the matrix, translate it and write both files.
-
-    Load them into the database with src/database/setup_database.py.
+    Script entry point: read and check the matrix, then load both tables in one transaction.
     """
     setup_logging()
     header, data_rows = read_matrix()
     rules, kpi_settings = translate_matrix(header, data_rows)
-    write_rules(rules)
-    write_kpi_settings(kpi_settings)
-    logger.info("Wrote %s rules to %s", len(rules), RULES_TARGET)
-    logger.info("Wrote %s KPI events to %s", len(kpi_settings), KPI_SETTINGS_TARGET)
+    with get_engine().begin() as conn:
+        load_tables(conn, rules, kpi_settings)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
--- How each KPI event is split when counting. Filled by setup_database.py from
--- config/kpi_event_setting.csv (column "KPI group by" in the DQ matrix).
+-- How each KPI event is split when counting. Filled by build_dq_rules.py from
+-- column "KPI group by" in config/preprocess_dataquality.csv.
 CREATE TABLE IF NOT EXISTS public.kpi_event_setting (
     event_name    VARCHAR(100) PRIMARY KEY,
     kpi_group_by  VARCHAR(25)  NOT NULL

@@ -16,8 +16,8 @@ ON CONFLICT (requirement_id) DO UPDATE SET
     severity_kpi_event   = EXCLUDED.severity_kpi_event,
     severity_other_event = EXCLUDED.severity_other_event;
 
--- DQ rules per event_name and parameter. Filled by setup_database.py from
--- config/dq_event_parameter_rules.csv, only the requirements in dq_requirement.
+-- DQ rules per event_name and parameter, only the requirements in dq_requirement.
+-- Filled by build_dq_rules.py from config/preprocess_dataquality.csv.
 CREATE TABLE IF NOT EXISTS public.dq_event_parameter_rules (
     event_name      VARCHAR(100) NOT NULL,
     kpi_event       BOOLEAN      NOT NULL,

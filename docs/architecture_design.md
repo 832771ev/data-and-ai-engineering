@@ -23,12 +23,12 @@ Airflow start deze stappen elk uur via de DAG `dq_monitor`.
 
 ### Datakwaliteit
 
-- **Regels:** `build_dq_rules.py` zet de DQ-matrix van de business (`config/preprocess_dataquality.csv`)
-  om naar `config/dq_event_parameter_rules.csv`: per event en parameter verplicht, gewenst of n.v.t.
-  De kolom `KPI group by` gaat naar `config/kpi_event_setting.csv`. `setup_database.py` laadt beide
-  bestanden in de database (`dq_event_parameter_rules` en `kpi_event_setting`).
-  Fouten in de matrix stoppen het script, bijvoorbeeld een KPI-event dat wordt opgesplitst op een
-  veld dat voor dat event NOT APPLICABLE is.
+- **Regels:** `build_dq_rules.py` controleert de DQ-matrix van de business
+  (`config/preprocess_dataquality.csv`) en vult in één transactie `dq_event_parameter_rules`
+  (per event en parameter de gecontroleerde eis) en `kpi_event_setting` (de kolom `KPI group by`).
+  Het draait bij elke `docker compose up` na `setup_database.py`, en met de hand na een wijziging
+  in de matrix. Fouten in de matrix stoppen het script voordat de database verandert, bijvoorbeeld
+  een KPI-event dat wordt opgesplitst op een veld dat voor dat event NOT APPLICABLE is.
 - **Completeness** (`check_dq_rules.py`): telt lege verplichte parameters per uur en event.
   Schrijft naar `dq_check_result`.
 - **Uniciteit** (`check_duplicates.py`): telt exacte en conflicterende duplicaten per uur.

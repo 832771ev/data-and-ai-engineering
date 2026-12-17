@@ -31,7 +31,7 @@ x-airflow-common: &airflow-common
     - ../data:/opt/airflow/data
     - ../src:/opt/airflow/src
     - ../sql:/opt/airflow/sql:ro         # read by src/database/setup_database.py
-    - ../config:/opt/airflow/config:ro   # pipeline_config.yaml (src/common/config.py) and the CSVs for setup_database.py
+    - ../config:/opt/airflow/config:ro   # pipeline_config.yaml and the DQ matrix (build_dq_rules.py)
 
 services:
   postgres:
@@ -58,8 +58,8 @@ services:
   airflow-init:
     <<: *airflow-common
     entrypoint: /bin/bash
-    # 1. Airflow's own tables  2. our tables and views (sql/schema, then sql/reporting), on every start
-    command: ["-c", "airflow db migrate && python /opt/airflow/src/database/setup_database.py"]
+    # On every start: 1. Airflow's own tables  2. our tables and views  3. the DQ rules from the matrix
+    command: ["-c", "airflow db migrate && python /opt/airflow/src/database/setup_database.py && python /opt/airflow/src/data_validation/build_dq_rules.py"]
     depends_on:
       postgres:
         condition: service_healthy
