@@ -46,9 +46,6 @@ services:
     volumes:
       # Postgres 18+ stores data in a versioned subfolder of /var/lib/postgresql
       - postgres18-db-volume:/var/lib/postgresql
-      # On a fresh (empty) volume Postgres runs these scripts once, in name order, in tealium_dq.
-      # Later changes and sql/reporting/ are applied by airflow-init (src/database/setup_database.py).
-      - ../sql/schema:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "airflow", "-d", "tealium_dq"]
       interval: 5s
@@ -58,8 +55,9 @@ services:
   airflow-init:
     <<: *airflow-common
     entrypoint: /bin/bash
-    # On every start: 1. Airflow's own tables  2. our tables and views  3. the DQ rules from the matrix
-    command: ["-c", "airflow db migrate && python /opt/airflow/src/database/setup_database.py && python /opt/airflow/src/data_validation/build_dq_rules.py"]
+    # On every start: 1. our tables and views (incl. schema airflow)  2. Airflow's own tables
+    # 3. the DQ rules from the matrix
+    command: ["-c", "python /opt/airflow/src/database/setup_database.py && airflow db migrate && python /opt/airflow/src/data_validation/build_dq_rules.py"]
     depends_on:
       postgres:
         condition: service_healthy

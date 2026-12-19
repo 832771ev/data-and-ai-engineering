@@ -2,7 +2,7 @@
 
 ## Overzicht
 
-Een pipeline die elk uur Tealium-eventdata inlaadt, de datakwaliteit controleert, KPI-volumes
+Een pipeline die op werkdagen om de 4 uur Tealium-eventdata inlaadt, de datakwaliteit controleert, KPI-volumes
 bewaakt op afwijkingen en de resultaten via views beschikbaar maakt voor Power BI.
 
 De stappen in volgorde:
@@ -12,7 +12,7 @@ De stappen in volgorde:
 3. Als laatste zoekt de anomaliedetectie afwijkingen in de KPI-volumes.
 4. De resultaten staan in PostgreSQL en zijn via de reporting-views beschikbaar in Power BI.
 
-Airflow start deze stappen elk uur via de DAG `dq_monitor`.
+Airflow start deze stappen op werkdagen om 08:00, 12:00 en 16:00 (Nederlandse tijd) via de DAG `dq_monitor`.
 
 ## Componenten
 
@@ -24,8 +24,8 @@ Airflow start deze stappen elk uur via de DAG `dq_monitor`.
 ### Datakwaliteit
 
 - **Regels:** `build_dq_rules.py` controleert de DQ-matrix van de business
-  (`config/preprocess_dataquality.csv`) en vult in één transactie `dq_event_parameter_rules`
-  (per event en parameter de gecontroleerde eis) en `kpi_event_setting` (de kolom `KPI group by`).
+  (`config/tealium_kpi_matrix_YYYYMMDD.csv`; bij meerdere versies die met de nieuwste datum)
+  en vult in één transactie `dq_event_parameter_rules` (per event en parameter de gecontroleerde eis) en `kpi_event_setting` (de kolom `KPI group by`).
   Het draait bij elke `docker compose up` na `setup_database.py`, en met de hand na een wijziging
   in de matrix. Fouten in de matrix stoppen het script voordat de database verandert, bijvoorbeeld
   een KPI-event dat wordt opgesplitst op een veld dat voor dat event NOT APPLICABLE is.
@@ -48,23 +48,18 @@ Airflow start deze stappen elk uur via de DAG `dq_monitor`.
 
 - **PostgreSQL** (`tealium_dq`): ruwe data en resultaattabellen in het schema `public` (`sql/schema/`).
 - **Schema `reporting`**: views in een sterschema (dimensies en feiten) voor Power BI (`sql/reporting/`).
-  Er wordt niets dubbel opgeslagen.
-- **Streamlit-dashboard** (`app/`): lokale webpagina op dezelfde `reporting`-views als Power BI.
-  De measures (`app/measures.py`) volgen de DAX-definities uit `sql/reporting/README.md`, zodat
-  beide dezelfde cijfers tonen.
 
 ### Orkestratie
 
-- Airflow-DAG `dq_monitor` draait elk uur. Eerst `ingest`, dan tegelijk `completeness`,
+- Airflow-DAG `dq_monitor` draait op werkdagen om de 4 uur tussen 08:00 en 18:00 (cron `0 8-18/4 * * 1-5`).
   `duplicates` en `kpi_volume`, en als laatste `kpi_anomalies`.
-- Alle stappen zijn **incrementeel** via een watermark op `_ingested_at`. Geraakte uren worden
-  volledig herberekend, dus een herhaalde run telt nooit dubbel.
+- Alle stappen zijn **incrementeel** via een watermark op `_ingested_at`. Overlappende uren worden herberekend, dus een herhaalde run telt nooit dubbel.
 
 ### Logging en traceerbaarheid
 
 - **Logregels**: alle modules gebruiken dezelfde logging. De logs bevatten het tijdstip, niveau, module en bericht. Airflow toont ze in de taaklogs. Lokaal bepaalt common/log.py de opmaak. We loggen onder andere het watermerk, het aantal gelezen en vervangen rijen, de gebruikte drempels, resultaten per uur en afwijkingen. Wachtwoorden en eventinhoud worden nooit gelogd.
 
-- **Run-log** (pipeline_run_log, common/run_log.py): elke job krijgt per run één regel met de status (success, skipped of failed), start- en eindtijd, watermerk, aantallen en eventuele foutmelding. De logging gebeurt in een aparte transactie. Daardoor blijft ook een mislukte run bewaard. De resultaten zijn zichtbaar in Streamlit op de pagina Pipeline-runs en via reporting.fact_pipeline_runs.
+- **Run-log** (pipeline_run_log, common/run_log.py): elke job krijgt per run één regel met de status (success, skipped of failed), start- en eindtijd, watermerk, aantallen en eventuele foutmelding. De logging gebeurt in een aparte verwerking. Daardoor blijft ook een mislukte run bewaard. De resultaten zijn zichtbaar via reporting.fact_pipeline_runs (Power BI).
 
 - **Ongeldige bestanden**: als een bestand niet kan worden ingelezen, wordt dit als ERROR gelogd. De ingestion gaat verder met de volgende bestanden. Aan het einde faalt de taak alsnog, zodat de fout zichtbaar is in Airflow. Bij de volgende run wordt het bestand opnieuw geprobeerd.
 
@@ -84,4 +79,3 @@ Airflow start deze stappen elk uur via de DAG `dq_monitor`.
 - **Docker Compose**: Postgres en Airflow lokaal draaien
 - **uv**: reproduceerbare Python-omgeving
 - **Power BI**: dashboards op schema `reporting`
-- **Streamlit**: lokaal dashboard op schema `reporting`

@@ -1,10 +1,11 @@
 """
-One log format for all pipeline scripts.
+One log format for every script in the pipeline.
 
-Every module logs via logging.getLogger(__name__). In Airflow the messages go to the task
-log; from the command line, main() calls setup_logging() to print them.
+Every module logs with logging.getLogger(__name__). In Airflow, the messages end up in the
+task log. When you run a script yourself, main() calls setup_logging() to show them.
 
-Never log passwords, the database URL or the content of events: only counts, hours and names.
+What goes in the log is counts, hours and names. Passwords, the database URL and
+the content of events never do.
 """
 import logging
 
@@ -13,9 +14,9 @@ LOG_FORMAT = "%(asctime)s %(levelname)-7s %(name)s | %(message)s"
 
 def setup_logging(level: int = logging.INFO) -> None:
     """
-    Print log messages to the terminal in one format (command-line use only).
+    Show log messages in the terminal. You only need this when you run a script yourself.
 
     Args:
-        level: Lowest level to show, INFO by default.
+        level: The lowest level to show. INFO by default.
     """
     logging.basicConfig(level=level, format=LOG_FORMAT)

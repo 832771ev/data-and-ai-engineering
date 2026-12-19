@@ -1,11 +1,11 @@
 """
-Apply all SQL files in order: sql/schema/*.sql first, followed by
-sql/reporting/*.sql.
+Build the database from the SQL files.
 
-Files are executed in name order within a single transaction.
-The script runs on every `docker compose up` (via airflow-init),
-so all SQL statements must be safe to run repeatedly.
-The DQ rules are loaded afterwards by src/data_validation/build_dq_rules.py.
+First come the tables in sql/schema, then the Power BI views in sql/reporting. Within each
+folder the files run in name order. It's all or nothing.
+
+The script runs on every `docker compose up`. So every SQL file must be safe to run again
+and again. After this, build_dq_rules.py loads the rules.
 
 Usage:
     python src/database/setup_database.py
@@ -14,7 +14,7 @@ import logging
 import sys
 from pathlib import Path
 
-# Run as a script: make src/ importable
+# When you run this file directly, Python needs src/ to find the other modules
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common.incremental import get_engine  # noqa: E402
@@ -22,26 +22,27 @@ from common.log import setup_logging  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
-# Project root/sql (or /opt/airflow/sql in Docker); reporting reads the schema tables, so schema first.
+# The SQL folder: sql locally, /opt/airflow/sql in Docker.
+# The views in reporting read the tables in schema. So schema goes first.
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql"
 FOLDERS = ["schema", "reporting"]
 
 
 def sql_files() -> list[Path]:
     """
-    List all SQL files to apply, in execution order.
+    List the SQL files in the order they run.
 
     Returns:
-        The files of each folder in FOLDERS, sorted by name within a folder.
+        The files per folder, sorted by name.
     """
     return [sql_file for folder in FOLDERS for sql_file in sorted((SQL_DIR / folder).glob("*.sql"))]
 
 
 def main() -> None:
     """
-    Apply all SQL files in one go.
+    Run every SQL file.
 
-    Either every file is applied successfully, or nothing changes.
+    Either every file works, or nothing changes.
     """
     setup_logging()
     files = sql_files()

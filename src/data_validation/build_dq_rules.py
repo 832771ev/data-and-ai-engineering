@@ -1,16 +1,17 @@
 """
-Load the data-quality matrix into the tables dq_event_parameter_rules and kpi_event_setting.
+Turn the KPI matrix into the rules the data quality checks use.
 
-The matrix (config/preprocess_dataquality.csv) has one row per event and one column per
-parameter. This script checks it, converts it into one rule per event and parameter, and
-replaces the content of both tables in one transaction.
+The KPI matrix is a spreadsheet from the business. It says which parameters each event must
+have filled. You'll find it in config/tealium_kpi_matrix_YYYYMMDD.csv. This script reads the
+newest version, checks it for mistakes and loads it into two tables:
 
-The first three columns of the matrix are not parameters:
-event name, KPI event (yes/no) and KPI group by (how a KPI event is split
-when counting, see KPI_GROUP_BY in common/tealium.py).
+- dq_event_parameter_rules: what is expected of each parameter of each event.
+- kpi_event_setting: how each KPI event is split when it's counted.
 
-Run after setup_database.py (which creates the tables), and after every change to the matrix.
-After a change to KPI group by, recount with `kpi_volume.py --full`.
+If the matrix has a mistake, nothing is loaded. You'll get a list of everything to fix.
+
+Run it after setup_database.py, and again whenever the matrix changes. If you changed
+"KPI group by", recount the KPI volumes with `kpi_volume.py --full`.
 
 Usage:
     python src/data_validation/build_dq_rules.py
@@ -23,7 +24,7 @@ from pathlib import Path
 
 from sqlalchemy import Connection, text
 
-# Run as a script: make src/ importable
+# When you run this file directly, Python needs src/ to find the other modules
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common.incremental import get_engine  # noqa: E402
@@ -32,13 +33,15 @@ from common.tealium import KPI_GROUP_BY  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
-# Project root/config, or /opt/airflow/config in Docker.
-SOURCE = Path(__file__).resolve().parents[2] / "config" / "preprocess_dataquality.csv"
+# The config folder: in the project locally, /opt/airflow/config in Docker.
+CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
+# Every version has a date (YYYYMMDD) in its name, so the newest one sorts last.
+KPI_MATRIX_PATTERN = "tealium_kpi_matrix_*.csv"
 
-# The columns before the parameters, in this order.
+# The first three columns describe the event. Every column after them is a parameter.
 LEADING_COLUMNS = ["event name", "KPI event", "KPI group by"]
 
-# Values in the source matrix -> requirement codes.
+# What the business writes in the matrix, and the code the database uses for it.
 REQUIREMENT_MAP = {
     "NON NULLABLE": "non_nullable",
     "REQUIRED": "required",
@@ -46,49 +49,58 @@ REQUIREMENT_MAP = {
     "NOT APPLICABLE": "not_applicable",
 }
 
-# All rules from the matrix, one per event and parameter, e.g.
-# {("purchase", "site_product_name"): (True, "required")}: is it a KPI event, and the requirement.
+# One rule per event and parameter: is it a KPI event, and what's required.
+# For example {("purchase", "site_product_name"): (True, "required")}.
 Rules = dict[tuple[str, str], tuple[bool, str]]
-# KPI group by per KPI event, e.g. {"purchase": "business_line_product"}.
+# How each KPI event is split, for example {"purchase": "business_line_product"}.
 KpiSettings = dict[str, str]
 
 
-def read_matrix(source: Path = SOURCE) -> tuple[list[str], list[list[str]]]:
+def latest_kpi_matrix(config_dir: Path = CONFIG_DIR) -> Path:
     """
-    Read the semicolon-separated matrix exported from the spreadsheet.
-
-    The file uses utf-8-sig to handle the invisible character Excel can add
-    at the start of a CSV file. Without it, the first column name may be
-    read incorrectly.
+    Find the newest KPI matrix, so you never have to change the code for a new version.
 
     Args:
-        source: Path to the CSV matrix.
+        config_dir: The folder with the KPI matrix files.
 
     Returns:
-        A tuple (header, data_rows). The header starts with LEADING_COLUMNS,
-        followed by the parameter names.
+        The file with the latest date in its name.
+    """
+    kpi_matrix_files = sorted(config_dir.glob(KPI_MATRIX_PATTERN))
+    if not kpi_matrix_files:
+        sys.exit(f"No Tealium DQ matrix found: expected {config_dir / 'tealium_kpi_matrix_YYYYMMDD.csv'}")
+    return kpi_matrix_files[-1]
+
+
+def read_kpi_matrix(source: Path) -> tuple[list[str], list[list[str]]]:
+    """
+    Read the KPI matrix, as exported from Excel (separated by semicolons).
+
+    Args:
+        source: The KPI matrix file.
+
+    Returns:
+        The header row and the rows below it, one row per event.
     """
     with source.open(encoding="utf-8-sig", newline="") as source_file:
         rows = list(csv.reader(source_file, delimiter=";"))
     return rows[0], rows[1:]
 
 
-def translate_matrix(header: list[str], data_rows: list[list[str]]) -> tuple[Rules, KpiSettings]:
+def translate_kpi_matrix(header: list[str], data_rows: list[list[str]]) -> tuple[Rules, KpiSettings]:
     """
-    Convert each cell in the matrix into a requirement code, and read the KPI settings.
+    Turn every cell of the KPI matrix into a rule, and check the matrix while doing so.
 
-    Mistakes stop the script before the database is changed, so incorrect
-    rules never end up in the tables. All mistakes are reported at once:
-    an unexpected header, a duplicate event, an unknown requirement, an
-    unknown KPI group by, or a KPI event split by a field that is
-    NOT APPLICABLE for that event. KPI group by is ignored for non-KPI events.
+    Any mistake stops the script. Think of a typo, an event that appears twice, or a KPI split
+    by a parameter the event doesn't have. You get a list of all mistakes at once, and the
+    database stays as it was.
 
     Args:
-        header: The header row of the matrix.
-        data_rows: The remaining rows, one per event.
+        header: The header row of the KPI matrix.
+        data_rows: The rows below it, one per event.
 
     Returns:
-        A tuple (rules, kpi_settings).
+        The rules, and how each KPI event is split.
     """
     if [column.strip() for column in header[:len(LEADING_COLUMNS)]] != LEADING_COLUMNS:
         sys.exit(f"The matrix must start with the columns {LEADING_COLUMNS}, found {header[:len(LEADING_COLUMNS)]}")
@@ -126,20 +138,21 @@ def translate_matrix(header: list[str], data_rows: list[list[str]]) -> tuple[Rul
         kpi_settings[event_name] = group_by
 
     if errors:
-        sys.exit("The DQ matrix has errors, nothing was loaded:\n  " + "\n  ".join(errors))
+        sys.exit("The Tealium DQ matrix has errors, nothing was loaded:\n  " + "\n  ".join(errors))
     return rules, kpi_settings
 
 
 def load_tables(conn: Connection, rules: Rules, kpi_settings: KpiSettings) -> None:
     """
-    Replace the content of dq_event_parameter_rules and kpi_event_setting.
+    Replace the rules in the database with the new ones.
 
-    Only rules with a requirement in dq_requirement (the checked ones) are loaded.
+    Only rules the checks actually test are stored: "NON NULLABLE" and "REQUIRED".
+    "IF AVAILABLE" and "NOT APPLICABLE" aren't checked, so they're left out.
 
     Args:
-        conn: An open database connection (inside a transaction).
-        rules: The translated rules.
-        kpi_settings: KPI group by per KPI event.
+        conn: An open database connection.
+        rules: The rules from the KPI matrix.
+        kpi_settings: How each KPI event is split.
     """
     requirement_ids = dict(conn.execute(text("SELECT code, requirement_id FROM dq_requirement")).all())
     rule_rows = [{"event_name": event_name, "kpi_event": is_kpi_event, "parameter": parameter,
@@ -166,11 +179,14 @@ def load_tables(conn: Connection, rules: Rules, kpi_settings: KpiSettings) -> No
 
 def main() -> None:
     """
-    Script entry point: read and check the matrix, then load both tables in one transaction.
+    Read the newest KPI matrix, check it, and load it. Both tables are replaced together:
+    either everything is loaded, or nothing is.
     """
     setup_logging()
-    header, data_rows = read_matrix()
-    rules, kpi_settings = translate_matrix(header, data_rows)
+    source = latest_kpi_matrix()
+    logger.info("Reading Tealium DQ matrix %s", source.name)
+    header, data_rows = read_kpi_matrix(source)
+    rules, kpi_settings = translate_kpi_matrix(header, data_rows)
     with get_engine().begin() as conn:
         load_tables(conn, rules, kpi_settings)
 

@@ -1,18 +1,20 @@
-"""Tealium event definitions shared by the validation and anomaly modules.
+"""
+What a Tealium event is, in one place.
 
-Keeping these in one place means "what is one event?" has exactly one answer in this
-project. If you ever change the event key, every check follows automatically.
+The checks and the anomaly detection all use these definitions. So the question "what is
+one event?" has one answer. Change the event key here and the Python code follows.
+The SQL tests repeat the key. They'll fail until you update them too.
 """
 
-# Identity of one event: two rows with the same values are the same event.
+# This is how you recognize an event. Two rows with the same values are the same event.
 KEY_COLUMNS = ["tealium_visitor_id", "tealium_session_id", "event_name", "tealium_event_id"]
 
-# Added by the ingestion, not by Tealium: differs between copies of the same event.
+# The ingestion adds these columns. Tealium doesn't. That's why they differ between copies.
 LOAD_METADATA = ["source_file", "_ingested_at"]
 
-# How a KPI event is split when counting (column "KPI group by" in the DQ matrix):
-# value -> raw columns the event is split by. A product belongs to a business line, so
-# there is no "product only".
+# How a KPI event is split when it's counted. The value comes from "KPI group by" in the
+# KPI matrix. Each value lists the raw columns to split by. A product always belongs to a
+# business line, so there's no option for product alone.
 KPI_GROUP_BY = {
     "none": [],
     "business_line": ["site_business_line"],

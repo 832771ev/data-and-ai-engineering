@@ -1,6 +1,5 @@
 # Settings of the DQ and KPI pipeline, read by src/common/config.py.
-# Every setting has a default in code, used when the file or key is missing.
-# Unknown keys and invalid values give an error at start-up.
+# Every setting is required: a missing or unknown key gives an error at start-up.
 #
 # Not in this file:
 #   - database connection and passwords  -> .env / docker-compose (secrets)

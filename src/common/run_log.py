@@ -1,9 +1,11 @@
 """
-Run history: one row per job run in public.pipeline_run_log.
+Keep a history of every run in pipeline_run_log.
 
-Records when a job ran, what it processed and whether it succeeded; unlike the Airflow logs,
-this can be queried (Streamlit, Power BI). The row is written in its own transaction after
-the job's transaction, so a failed run is recorded too.
+Each run gets one row. It says when the job ran, what it did and whether it worked.
+The Airflow logs tell you that too. The difference is that you can query this table,
+for example in Power BI.
+
+The row is saved after the job is done, and on its own. So a failed run shows up as well.
 """
 import logging
 import os
@@ -25,20 +27,20 @@ MAX_ERROR_LENGTH = 2000
 @dataclass
 class RunStats:
     """
-    What a single run did, filled in by the job while it runs.
+    What one run did. The job fills this in as it goes.
 
     Attributes:
-        job: Name of the job, e.g. dq_check.
-        run_id: Airflow run id, or 'manual' when started from the command line.
-        status: success, skipped (nothing new) or failed.
-        started_at: Start of the run (UTC).
-        watermark_from: Rows ingested after this moment were read (watermark minus overlap).
-        watermark_to: Rows ingested up to this moment were read (the new watermark).
-        hours_checked: Number of event hours (re)calculated.
-        rows_read: Number of raw rows read.
-        rows_written: Number of result rows written (or rows loaded, for ingestion).
-        details: Short summary, e.g. anomaly counts or failed files.
-        error_message: Error type and message when the run failed.
+        job: The name of the job, for example dq_check.
+        run_id: The Airflow run id. It's 'manual' when you start the job yourself.
+        status: success, skipped or failed. Skipped means there was nothing new.
+        started_at: When the run started, in UTC.
+        watermark_from: The run read rows ingested after this moment.
+        watermark_to: The run read rows ingested up to this moment. This is the new watermark.
+        hours_checked: How many event hours were checked.
+        rows_read: How many raw rows were read.
+        rows_written: How many rows were saved. For the ingestion, that's the rows loaded.
+        details: A short summary, for example the number of anomalies or the failed files.
+        error_message: What went wrong, if the run failed.
     """
 
     job: str
@@ -56,13 +58,13 @@ class RunStats:
 
 def write_run(engine: Engine, run: RunStats) -> None:
     """
-    Store a finished run in pipeline_run_log, in its own transaction.
+    Save a finished run in pipeline_run_log.
 
-    A problem with the run log itself is logged but never raised: it must not hide the
-    job's own result or error.
+    If saving fails, you see it in the log. The job itself is not affected. A problem with
+    the history must not hide what the job did or why it failed.
 
     Args:
-        engine: Database engine.
+        engine: The database engine.
         run: The finished run.
     """
     try:
@@ -81,21 +83,21 @@ def write_run(engine: Engine, run: RunStats) -> None:
 @contextmanager
 def track_run(job: str, engine: Engine | None = None) -> Iterator[RunStats]:
     """
-    Log the start and end of a run and store it in pipeline_run_log.
+    Log the start and end of a run, and save it in pipeline_run_log.
 
     Usage:
         with track_run("dq_check") as run:
-            ...  # fill run.rows_written etc.
+            ...  # Fill in run.rows_written and the like
 
-    An exception inside the block marks the run as failed, is logged with its traceback
-    and is raised again, so Airflow still marks the task as failed.
+    If something goes wrong inside the block, the run is marked as failed. The error goes to
+    the log and is passed on. That way Airflow still sees the task fail.
 
     Args:
-        job: Name of the job.
-        engine: Database engine. Defaults to get_engine().
+        job: The name of the job.
+        engine: The database engine. Leave it out to use get_engine().
 
     Yields:
-        The RunStats of this run, to be filled in by the job.
+        The RunStats of this run, for the job to fill in.
     """
     engine = engine or get_engine()
     run = RunStats(job)
@@ -104,7 +106,7 @@ def track_run(job: str, engine: Engine | None = None) -> Iterator[RunStats]:
         yield run
     except Exception as error:
         run.status = "failed"
-        # First line only: database errors can quote the failing row (event content).
+        # Keep only the first line. A database error can quote the failing row, and that's event data.
         first_line = (str(error).splitlines() or [""])[0]
         run.error_message = f"{type(error).__name__}: {first_line}"[:MAX_ERROR_LENGTH]
         logger.exception("[%s] Run failed", job)
@@ -118,14 +120,14 @@ def track_run(job: str, engine: Engine | None = None) -> Iterator[RunStats]:
 
 def run_tracked(job: str, work: Callable[[Connection, RunStats], Any], engine: Engine | None = None) -> RunStats:
     """
-    Run a job in one transaction and record it in pipeline_run_log.
+    Run a job, and save the run in pipeline_run_log.
 
-    The job's transaction is committed (or rolled back) first; then the run is recorded.
+    The job finishes first, whether it worked or not. Only then is the run saved.
 
     Args:
-        job: Name of the job.
-        work: Function that does the job with an open connection and the RunStats to fill.
-        engine: Database engine. Defaults to get_engine().
+        job: The name of the job.
+        work: The function that does the work. It gets a connection and the RunStats to fill in.
+        engine: The database engine. Leave it out to use get_engine().
 
     Returns:
         The finished RunStats.

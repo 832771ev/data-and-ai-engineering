@@ -20,26 +20,21 @@ class TestCheckDuplicates(unittest.TestCase):
         """
         The same event loaded more than once counts as an exact duplicate.
 
-        The copies differ only in load metadata (source_file, _ingested_at), which is
-        ignored when comparing content.
+        The content hash comes from the database, which leaves out the load metadata
+        (source_file, _ingested_at); both copies of event 1 therefore get the same hash.
         """
 
         # Arrange: event 1 loaded twice from two files, event 2 once: 3 rows, 2 unique events.
         event_time = pd.Timestamp("2026-11-20 10:15", tz="UTC")
-        first_load = pd.Timestamp("2026-11-23 18:41", tz="UTC")
-        second_load = pd.Timestamp("2026-11-23 19:01", tz="UTC")
         raw = pd.DataFrame({
             # the event key: same values = same event
             "tealium_visitor_id": ["v1", "v1", "v1"],
             "tealium_session_id": ["s1", "s1", "s1"],
             "event_name": ["page_view", "page_view", "page_view"],
             "tealium_event_id": [1, 1, 2],
-            # the event content
             "tealium_timestamp_utc": [event_time, event_time, event_time],
-            "dom_page_title": ["Home", "Home", "Home"],
-            # load metadata: differs between the two copies of event 1
-            "source_file": ["file_1.parquet", "file_2.parquet", "file_1.parquet"],
-            "_ingested_at": [first_load, second_load, first_load],
+            # content hash as the database computes it: same content = same hash
+            "content_hash": ["hash_a", "hash_a", "hash_b"],
         })
 
         # Act

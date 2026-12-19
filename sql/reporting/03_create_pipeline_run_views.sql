@@ -1,4 +1,4 @@
--- Run history for Power BI and Streamlit: one row per job run, in Dutch local time.
+-- The run history for Power BI. There's one row per run, in Dutch time.
 DROP VIEW IF EXISTS reporting.fact_pipeline_runs;
 
 CREATE VIEW reporting.fact_pipeline_runs AS

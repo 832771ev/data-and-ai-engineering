@@ -34,8 +34,9 @@ class TestDetectAnomalies(unittest.TestCase):
             "kpi_group_by": "business_line_product",
             "events": 20,
         })
-        # The defaults from code (7 days lookback), so the test doesn't depend on the YAML file
-        settings = AnomalySettings()
+        # Fixed thresholds (7 days lookback), so the test doesn't depend on the YAML file
+        settings = AnomalySettings(lookback_days=7, min_days_seen=4, drop_ratio=0.5,
+                                   min_baseline=10, recheck_hours=48)
 
         # Act: evaluate only today's 10:00 hour
         result = detect_anomalies(volume, hours=[today], first_data_hour=previous_days[-1], settings=settings)

@@ -1,3 +1,4 @@
--- Schema for Airflow's own tables (search_path in docker-compose.yml); must exist before
--- `airflow db migrate`. Pipeline tables are in public, Power BI views in reporting.
+-- Airflow keeps its own tables in this schema. docker-compose.yml points Airflow here.
+-- The schema has to exist before Airflow sets up its tables. That's why setup_database.py runs first.
+-- The pipeline tables live in public. The Power BI views live in reporting.
 CREATE SCHEMA IF NOT EXISTS airflow;

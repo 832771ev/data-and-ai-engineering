@@ -36,6 +36,7 @@ src/data_ingestion/logs.txt
 
 # Internal documents (not for the public repo)
 docs/MDP - Solution Design - Tealium API - Data Design.xlsx
+docs/project_management_summary_erwin.docx
 
 # playground notebooks
 *.ipynb

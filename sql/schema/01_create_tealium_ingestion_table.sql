@@ -1,5 +1,6 @@
--- Raw Tealium events (bronze), one row per event; columns follow docs/data_dictionary.md.
--- All columns are nullable: missing values are reported by the DQ checks, not rejected.
+-- The raw Tealium events, one row per event. This is the bronze layer.
+-- The columns follow docs/data_dictionary.md.
+-- Every column may be empty. A missing value isn't refused here. The DQ checks report it.
 CREATE TABLE IF NOT EXISTS public.tealium_ingestion_raw (
     tealium_visitor_id             VARCHAR(100),
     user_internal_traffic          BOOLEAN,
@@ -129,13 +130,13 @@ CREATE TABLE IF NOT EXISTS public.tealium_ingestion_raw (
     search_results_count           INTEGER,
     search_sequence                INTEGER,
     search_term                    VARCHAR(100),
-    -- Load metadata (not from Tealium)
-    source_file                    TEXT,                       -- Parquet file the row came from
-    _ingested_at                   TIMESTAMPTZ DEFAULT now()   -- load moment; watermark of the incremental jobs
+    -- Added by the ingestion, not by Tealium
+    source_file                    TEXT,                       -- The Parquet file the row came from
+    _ingested_at                   TIMESTAMPTZ DEFAULT now()   -- When the row was loaded. The checks use it as their watermark.
 );
 
--- Indexes for the incremental runs: what is new (_ingested_at), which hour (timestamp),
--- and replacing a file on reload (source_file).
+-- Indexes that keep the checks fast. They help to find what's new, to find an hour,
+-- and to replace a file when you load it again.
 CREATE INDEX IF NOT EXISTS ix_raw_ingested_at ON public.tealium_ingestion_raw (_ingested_at);
 CREATE INDEX IF NOT EXISTS ix_raw_timestamp   ON public.tealium_ingestion_raw (tealium_timestamp_utc);
 CREATE INDEX IF NOT EXISTS ix_raw_source_file ON public.tealium_ingestion_raw (source_file);

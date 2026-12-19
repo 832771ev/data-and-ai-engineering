@@ -1,8 +1,11 @@
-"""KPI anomalies: does this hour look like the same hour on previous days?
+"""
+KPI anomalies: does this hour look like the same hour on the days before?
 
-Each combination is compared with the same hour on the previous days (traffic differs a lot
-per hour of the day) and flagged as missing, drop or new. Thresholds are in
-config/pipeline_config.yaml; results go to kpi_anomaly.
+Traffic at 3 at night looks nothing like traffic at 3 in the afternoon. So each hour is
+compared with the same hour on previous days. If something is off, it's flagged as missing,
+drop or new.
+
+You set the thresholds in config/pipeline_config.yaml. The results go to kpi_anomaly.
 
 Usage (after kpi_volume.py):
     python src/anomaly_detection/kpi_anomalies.py
@@ -16,7 +19,7 @@ import numpy as np
 import pandas as pd
 from sqlalchemy import Connection, text
 
-# Run as a script: make src/ importable
+# When you run this file directly, Python needs src/ to find the other modules
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common.config import AnomalySettings, load_config  # noqa: E402
@@ -26,111 +29,132 @@ from common.run_log import RunStats, run_tracked  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
-# Job name in pipeline_run_log.
+# The name of this job in pipeline_run_log.
 JOB = "kpi_anomalies"
 
-# A combination; kpi_group_by tells whether an empty business_line/product means "(leeg)" or "(n.v.t.)".
+# What's counted as one combination. An empty business line or product can mean two things.
+# Either the value wasn't filled, or the event isn't split by it. kpi_group_by shows which one it is.
 COMBINATION = ["event_name", "business_line", "product_name", "kpi_group_by"]
 RESULT_COLUMNS = ["event_hour", *COMBINATION, "anomaly_type", "actual_events", "baseline_events", "days_seen"]
-_NULL = "\x00<null>"  # placeholder: pivot tables drop NULL column labels
 HOURS_PER_DAY = 24
+# pandas drops a combination with an empty part when it builds the matrix. So empty parts get this placeholder for a moment. In the result they're empty again.
+NULL_STAND_IN = "\x00<null>"
+
+
+def build_hourly_matrix(volume: pd.DataFrame, first_hour: pd.Timestamp, last_hour: pd.Timestamp) -> pd.DataFrame:
+    """
+    Put the volumes in a table with one row per hour and one column per combination.
+
+    Args:
+        volume: The unique events per hour and combination.
+        first_hour: The first hour in the table.
+        last_hour: The last hour in the table.
+
+    Returns:
+        The events per hour and combination. An hour without events gets a 0. So no hour
+        goes missing.
+    """
+    volume = volume.assign(event_hour=pd.to_datetime(volume["event_hour"], utc=True))
+    volume[COMBINATION] = volume[COMBINATION].astype(object).where(volume[COMBINATION].notna(), NULL_STAND_IN)
+    every_hour = pd.date_range(first_hour, last_hour, freq="h")
+    return (volume.pivot_table(index="event_hour", columns=COMBINATION, values="events", aggfunc="sum")
+                  .reindex(every_hour)
+                  .fillna(0))
 
 
 def detect_anomalies(volume: pd.DataFrame, hours: list[datetime], first_data_hour: datetime,
                      settings: AnomalySettings | None = None) -> pd.DataFrame:
     """
-    Flag anomalous combinations for the given hours.
+    Spot the combinations that behave oddly in the given hours.
 
-    - missing: the combination is usually there at this hour, and now it is zero.
-    - drop: far below the median of the same hour on previous days.
-    - new: not seen before; only flagged once a full lookback window lies after
-      `first_data_hour`, because at the start all data is new.
+    There are three kinds of anomaly:
 
-    Builds an hour x combination matrix and shifts it by 24 rows per day, so all
-    combinations are compared at once.
+    - missing: the combination is usually there at this hour, but now it's zero.
+    - drop: it's far below the usual volume for this hour.
+    - new: it hasn't been seen at all in the days before. This only counts once there's enough history. On day one, everything is new.
 
     Args:
-        volume: Unique events per event_hour x combination (column `events`).
-        hours: The hours to evaluate; other hours only serve as history.
-        first_data_hour: The very first hour with data, to know how much history exists.
-        settings: Thresholds. Defaults to the kpi_anomalies section of the YAML.
+        volume: The unique events per hour and combination.
+        hours: The hours to check. Earlier hours only serve as history.
+        first_data_hour: The first hour with data. It tells you how much history there is.
+        settings: The thresholds. Leave it out to use the YAML file.
 
     Returns:
-        One row per anomaly, with the actual count, the baseline median and on how many
-        previous days the combination was seen.
+        One row per anomaly. Each row has the actual count, the usual count and on how many days the combination showed up.
     """
     settings = settings or load_config().kpi_anomalies
     volume = volume.dropna(subset=["event_hour"])
     if volume.empty or not hours:
         return pd.DataFrame(columns=RESULT_COLUMNS)
 
-    # Hour x combination matrix over the lookback window; hours without events = 0
-    hours = pd.DatetimeIndex(pd.to_datetime(hours, utc=True))
+    # The table runs from the history before the first hour up to the last hour to check
+    hours_to_evaluate = pd.DatetimeIndex(pd.to_datetime(hours, utc=True))
     lookback = pd.Timedelta(days=settings.lookback_days)
-    hour_index = pd.date_range(hours.min() - lookback, hours.max(), freq="h")
-    volume_utc = volume.assign(event_hour=pd.to_datetime(volume["event_hour"], utc=True))
-    volume_utc[COMBINATION] = volume_utc[COMBINATION].astype(object).where(volume_utc[COMBINATION].notna(), _NULL)
-    volume_matrix = (volume_utc.pivot_table(index="event_hour", columns=COMBINATION, values="events", aggfunc="sum")
-                               .reindex(hour_index).fillna(0))
+    events = build_hourly_matrix(volume, hours_to_evaluate.min() - lookback, hours_to_evaluate.max())
+    actual = events.to_numpy()
 
-    # Same hour on each previous day: days seen, median, seen at all before
-    history = np.stack([volume_matrix.shift(HOURS_PER_DAY * day).to_numpy()
-                        for day in range(1, settings.lookback_days + 1)])
-    days_seen = (history > 0).sum(axis=0)
-    baseline = np.median(history, axis=0)
-    seen_before = (volume_matrix.shift(1).rolling(settings.lookback_days * HOURS_PER_DAY, min_periods=1).max()
-                   > 0).to_numpy()
-    actual = volume_matrix.to_numpy()
-    has_full_history = (hour_index - lookback >= pd.Timestamp(first_data_hour))[:, None]
+    # The same hour on each previous day. Shifting by 24 rows takes you one day back.
+    same_hour_previous_days = np.stack([events.shift(days_ago * HOURS_PER_DAY).to_numpy()
+                                        for days_ago in range(1, settings.lookback_days + 1)])
+    days_seen = (same_hour_previous_days > 0).sum(axis=0)
+    baseline = np.median(same_hour_previous_days, axis=0)
+    usually_present = days_seen >= settings.min_days_seen
 
-    # Classify; only the evaluated hours are reported
-    is_missing = (actual == 0) & (days_seen >= settings.min_days_seen)
-    is_drop = ((actual > 0) & (days_seen >= settings.min_days_seen) & (baseline >= settings.min_baseline)
+    # For "new": were there any events in the days before, at any hour?
+    # And is there enough history to say so?
+    window = settings.lookback_days * HOURS_PER_DAY
+    seen_in_lookback = (events.shift(1).rolling(window, min_periods=1).max() > 0).to_numpy()
+    has_full_history = np.asarray(events.index - lookback >= pd.Timestamp(first_data_hour))[:, None]
+
+    # Label each hour and combination. If more than one type fits, the first one wins.
+    is_missing = usually_present & (actual == 0)
+    is_drop = (usually_present & (actual > 0) & (baseline >= settings.min_baseline)
                & (actual < settings.drop_ratio * baseline))
-    is_new = (actual > 0) & ~seen_before & has_full_history
-    anomaly = np.select([is_missing, is_drop, is_new], ["missing", "drop", "new"], default="")
-    anomaly[~hour_index.isin(hours)] = ""
+    is_new = (actual > 0) & ~seen_in_lookback & has_full_history
+    anomaly_type = np.select([is_missing, is_drop, is_new], ["missing", "drop", "new"], default="")
+    anomaly_type[~events.index.isin(hours_to_evaluate)] = ""   # History hours aren't reported
 
-    # Back to one row per anomaly
-    rows = []
-    for hour_pos, combination_pos in zip(*np.nonzero(anomaly != "")):
-        combination = [None if part == _NULL else part for part in volume_matrix.columns[combination_pos]]
-        rows.append([hour_index[hour_pos], *combination, anomaly[hour_pos, combination_pos],
-                     int(actual[hour_pos, combination_pos]), float(baseline[hour_pos, combination_pos]),
-                     int(days_seen[hour_pos, combination_pos])])
-    return pd.DataFrame(rows, columns=RESULT_COLUMNS)
+    # One row per anomaly
+    hour_pos, combination_pos = np.nonzero(anomaly_type != "")
+    result = events.columns[combination_pos].to_frame(index=False).replace(NULL_STAND_IN, None)
+    result.insert(0, "event_hour", events.index[hour_pos])
+    result["anomaly_type"] = anomaly_type[hour_pos, combination_pos]
+    result["actual_events"] = actual[hour_pos, combination_pos].astype(int)
+    result["baseline_events"] = baseline[hour_pos, combination_pos]
+    result["days_seen"] = days_seen[hour_pos, combination_pos]
+    return result[RESULT_COLUMNS]
 
 
 def run_kpi_anomalies(conn: Connection, settings: AnomalySettings | None = None,
                       run: RunStats | None = None) -> pd.DataFrame:
     """
-    Re-evaluate the most recent complete hours and overwrite their rows in kpi_anomaly.
+    Check the most recent complete hours again, and replace their anomalies.
 
-    The last hour is skipped, because it may still be incomplete. The whole recheck_hours
-    window is evaluated again, so late data updates earlier results.
+    The last hour is skipped. It may still be incomplete. Every run looks back over the last
+    recheck_hours hours. So late data can still change an earlier result.
 
     Args:
-        conn: An open database connection (inside a transaction).
-        settings: Thresholds. Defaults to the kpi_anomalies section of the YAML.
-        run: Run record to fill for pipeline_run_log, if any.
+        conn: An open database connection.
+        settings: The thresholds. Leave it out to use the YAML file.
+        run: The run record for pipeline_run_log, if you keep one.
 
     Returns:
-        The anomalies written for the evaluated window (empty if there was nothing to evaluate).
+        The anomalies that were saved. It's empty when there was nothing to check.
     """
     settings = settings or load_config().kpi_anomalies
-    # The thresholds used, so every flagged anomaly can be traced back to its settings.
+    # Log the thresholds. Then you can always trace an anomaly back to its settings.
     logger.info("[%s] Settings: %s", JOB, settings)
-    first_hour, last_hour = conn.execute(text(
+    first_data_hour, last_data_hour = conn.execute(text(
         "SELECT min(event_hour), max(event_hour) FROM kpi_event_volume")).one()
-    if last_hour is None:
+    if last_data_hour is None:
         logger.warning("[%s] kpi_event_volume is empty, nothing to evaluate.", JOB)
         if run:
             run.status = "skipped"
         return pd.DataFrame(columns=RESULT_COLUMNS)
 
-    # Window of hours to evaluate
-    last_complete_hour = last_hour - timedelta(hours=1)
-    first_eval_hour = max(last_complete_hour - timedelta(hours=settings.recheck_hours - 1), first_hour)
+    # The hours to check
+    last_complete_hour = last_data_hour - timedelta(hours=1)  # The last hour may still be incomplete
+    first_eval_hour = max(last_complete_hour - timedelta(hours=settings.recheck_hours - 1), first_data_hour)
     if last_complete_hour < first_eval_hour:
         logger.info("[%s] Not enough complete hours yet.", JOB)
         if run:
@@ -138,7 +162,7 @@ def run_kpi_anomalies(conn: Connection, settings: AnomalySettings | None = None,
         return pd.DataFrame(columns=RESULT_COLUMNS)
     hours = list(pd.date_range(first_eval_hour, last_complete_hour, freq="h"))
 
-    # Volumes per combination for the window plus the lookback period
+    # The volumes of those hours, plus the history before them
     volume = pd.read_sql(text("""
         SELECT event_hour, event_name, business_line, product_name, kpi_group_by,
                sum(unique_events) AS events
@@ -147,11 +171,12 @@ def run_kpi_anomalies(conn: Connection, settings: AnomalySettings | None = None,
         GROUP BY event_hour, event_name, business_line, product_name, kpi_group_by
     """), conn, params={"since": first_eval_hour - timedelta(days=settings.lookback_days),
                         "until": last_complete_hour})
-    result = detect_anomalies(volume, hours, first_hour, settings)
+    result = detect_anomalies(volume, hours, first_data_hour, settings)
 
-    # Overwrite the anomalies of the evaluated window
-    deleted = conn.execute(text("DELETE FROM kpi_anomaly WHERE event_hour BETWEEN :first_hour AND :last_hour"),
-                           {"first_hour": first_eval_hour, "last_hour": last_complete_hour}).rowcount
+    # Replace the old anomalies of these hours
+    replaced_rows = conn.execute(
+        text("DELETE FROM kpi_anomaly WHERE event_hour BETWEEN :first_eval_hour AND :last_complete_hour"),
+        {"first_eval_hour": first_eval_hour, "last_complete_hour": last_complete_hour}).rowcount
     if not result.empty:
         result.to_sql("kpi_anomaly", conn, schema="public", if_exists="append", index=False,
                       method="multi", chunksize=1000)
@@ -159,7 +184,7 @@ def run_kpi_anomalies(conn: Connection, settings: AnomalySettings | None = None,
     anomaly_counts = result["anomaly_type"].value_counts().to_dict() if len(result) else {}
     logger.info("[%s] Evaluated %s hour(s): %s .. %s -> %s anomalies %s (%s old row(s) replaced)",
                 JOB, len(hours), hour_label(first_eval_hour), hour_label(last_complete_hour),
-                len(result), anomaly_counts, deleted)
+                len(result), anomaly_counts, replaced_rows)
     for anomaly in result.itertuples():
         logger.warning("[%s] %s at %s: %s / %s / %s, %s events (baseline %s, seen on %s days)",
                        JOB, anomaly.anomaly_type, hour_label(anomaly.event_hour), anomaly.event_name,
@@ -173,7 +198,7 @@ def run_kpi_anomalies(conn: Connection, settings: AnomalySettings | None = None,
 
 def main() -> None:
     """
-    Script entry point: evaluate and write the anomalies in one transaction.
+    Run the anomaly detection from the command line. Either all anomalies are saved, or none.
     """
     setup_logging()
     run_tracked(JOB, lambda conn, run: run_kpi_anomalies(conn, run=run))

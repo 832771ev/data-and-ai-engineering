@@ -1,9 +1,14 @@
--- Tests for the KPI module: kpi_event_volume and sql/reporting/02_create_kpi_reporting_views.sql.
--- Every row is one test; all rows should have ok = true.
+-- Tests for the KPI module. They cover kpi_event_volume and sql/reporting/02_create_kpi_reporting_views.sql.
+-- Every row is one test. All rows should say ok = true.
 
 SELECT 'volume: unieke KPI-events gelijk aan raw (Python = SQL)' AS test,
        (SELECT sum(unique_events) FROM kpi_event_volume)
-     = (SELECT count(DISTINCT event_key) FROM v_tealium_event_key
+     = (SELECT count(DISTINCT md5(concat_ws('|',   -- The event key, the same as in test_dq_duplicates.sql
+                   coalesce(tealium_visitor_id,     '<null>'),
+                   coalesce(tealium_session_id,     '<null>'),
+                   coalesce(event_name,             '<null>'),
+                   coalesce(tealium_event_id::text, '<null>'))))
+        FROM tealium_ingestion_raw
         WHERE event_name IN (SELECT event_name FROM dq_event_parameter_rules
                              GROUP BY event_name HAVING bool_or(kpi_event))
           AND _ingested_at <= (SELECT last_ingested_at FROM dq_watermark WHERE job = 'kpi_volume')) AS ok
