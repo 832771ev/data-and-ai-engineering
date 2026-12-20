@@ -1,10 +1,4 @@
-# Settings of the DQ and KPI pipeline, read by src/common/config.py.
-# Every setting is required: a missing or unknown key gives an error at start-up.
-#
-# Not in this file:
-#   - database connection and passwords  -> .env / docker-compose (secrets)
-#   - DQ rules, severity, KPI settings   -> database tables (used in SQL and Power BI)
-#   - event key (KEY_COLUMNS)            -> src/common/tealium.py (contract, also used in SQL)
+# Settings of the Tealium DQ and KPI pipeline.
 
 incremental:
   # Re-read rows ingested this many minutes before the watermark: rows written concurrently

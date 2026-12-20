@@ -1,10 +1,10 @@
--- The Power BI views for the KPI module: dim_kpi_combination, fact_kpi_timeline,
--- fact_kpi_events and fact_kpi_anomalies.
--- An empty business line or product gets one of two labels:
---   '(n.v.t.)' means the event isn't split by it.
---   '(leeg)' means the event is split by it, but the value wasn't filled.
+-- The Power BI views for the KPI module: dim_kpi_combination, fact_kpi_timeline, fact_kpi_events and fact_kpi_anomalies.
 
--- Drop the views first and build them again. That's the only way to change their columns.
+-- An empty business line or product gets one of two labels:
+-- '(n.v.t.)' means the event isn't split by it.
+-- '(leeg)' means the event is split by it, but the value wasn't filled.
+
+-- Drop the views first and build them again.
 DROP VIEW IF EXISTS reporting.fact_kpi_timeline;
 DROP VIEW IF EXISTS reporting.fact_kpi_events;
 DROP VIEW IF EXISTS reporting.fact_kpi_anomalies;
@@ -21,7 +21,7 @@ RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
     SELECT kpi_group_by = 'business_line_product'
 $$;
 
--- A technical key for each combination. Hide it in Power BI.
+-- A technical key for each combination.
 -- Examples are purchase_schade_personenauto, mail_newsletter_schade_nvt and page_view_nvt_nvt.
 -- A space becomes '-'. An empty value becomes 'leeg'. A field the event isn't split by becomes 'nvt'.
 CREATE OR REPLACE FUNCTION reporting.kpi_combination_key(
@@ -35,7 +35,7 @@ RETURNS text LANGUAGE sql IMMUTABLE AS $$
              THEN replace(coalesce(nullif(product_name,  ''), 'leeg'), ' ', '-') ELSE 'nvt' END)
 $$;
 
--- A readable label for the business line or product. split tells whether the event is split by it.
+-- A readable label for the business line or product.
 CREATE OR REPLACE FUNCTION reporting.kpi_label(value text, split boolean)
 RETURNS text LANGUAGE sql IMMUTABLE AS $$
     SELECT CASE WHEN NOT split THEN '(n.v.t.)' ELSE coalesce(nullif(value, ''), '(leeg)') END

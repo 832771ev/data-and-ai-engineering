@@ -33,14 +33,10 @@ DEFAULT_ARGS = {"retries": 1, "retry_delay": timedelta(minutes=5)}
 )
 def dq_monitor() -> None:
     """
-    The DQ monitor DAG.
+    The Tealium DQ monitor DAG.
 
     Only one run at a time is allowed. Two runs could otherwise move the same watermark.
-
-    The imports sit inside the tasks. Airflow reads this file often, and loading pandas
-    each time would slow it down. You'll find the task docstrings back in the Airflow UI.
     """
-
     @task
     def ingest() -> int:
         """

@@ -19,7 +19,7 @@ ON CONFLICT (requirement_id) DO UPDATE SET
     severity_other_event = EXCLUDED.severity_other_event;
 
 -- The DQ rules, one per event and parameter. Only requirements from dq_requirement are stored.
--- build_dq_rules.py fills this table from the newest config/tealium_kpi_matrix_YYYYMMDD.csv.
+-- build_dq_rules.py fills this table from the newest data/tealium_event_matrix/tealium_kpi_matrix_YYYYMMDD.csv.
 CREATE TABLE IF NOT EXISTS public.dq_event_parameter_rules (
     event_name      VARCHAR(100) NOT NULL,
     kpi_event       BOOLEAN      NOT NULL,

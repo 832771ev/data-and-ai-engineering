@@ -1,13 +1,7 @@
 """
 Completeness check: how often is a required value empty?
 
-The rules in dq_event_parameter_rules say which parameters must be filled. This check counts
-how often they're empty. It does so per hour, per event and per parameter. Only new data is
-checked, and the results go to dq_check_result.
-
-Usage:
-    python src/data_validation/check_dq_rules.py          # Only what's new since the last run
-    python src/data_validation/check_dq_rules.py --full   # Every hour, from the start
+The rules in dq_event_parameter_rules say which parameters must be filled. This check counts how often they're empty. It does so per hour, per event and per parameter. Only new data is checked, and the results go to dq_check_result.
 """
 import logging
 import sys
@@ -17,12 +11,11 @@ from pathlib import Path
 import pandas as pd
 from sqlalchemy import Connection, text
 
-# When you run this file directly, Python needs src/ to find the other modules
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common.incremental import OVERLAP, hour_label, run_incremental, select_columns  # noqa: E402
-from common.log import setup_logging  # noqa: E402
-from common.run_log import RunStats, run_tracked  # noqa: E402
+from common.incremental import OVERLAP, hour_label, run_incremental, select_columns
+from common.log import setup_logging
+from common.run_log import RunStats, run_tracked
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +28,7 @@ def raw_columns(conn: Connection) -> set[str]:
     """
     Find out which columns the raw table has.
 
-    A rule can mention a parameter that isn't a column yet. Only existing columns are read.
-    The rest count as empty.
+    A rule can mention a parameter that isn't a column yet. Only existing columns are read. The rest count as empty.
 
     Args:
         conn: An open database connection.
@@ -54,8 +46,7 @@ def load_rules(conn: Connection) -> pd.DataFrame:
     """
     Load the rules, with what's required and how serious a miss is.
 
-    A missing value weighs more for a KPI event. That's why the severity depends on the type
-    of event.
+    A missing value weighs more for a KPI event. That's why the severity depends on the type of event.
 
     Args:
         conn: An open database connection.
@@ -77,8 +68,7 @@ def check_events(raw: pd.DataFrame, rules: pd.DataFrame) -> pd.DataFrame:
     """
     Count the empty values per hour, per event and per parameter.
 
-    Empty means no value or an empty text. A parameter without a column in the raw table is
-    empty for every event.
+    Empty means no value or an empty text. A parameter without a column in the raw table is empty for every event.
 
     Args:
         raw: The raw events. They need at least the timestamp and the event name.
@@ -179,7 +169,6 @@ def run_checks(conn: Connection, full: bool = False, overlap: timedelta = OVERLA
 def main() -> None:
     """
     Run the check from the command line.
-
     Add --full to check every hour from the start.
     """
     setup_logging()

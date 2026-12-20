@@ -1,12 +1,8 @@
 """
-Uniqueness check: how many events came in more than once?
+Tealium KPI unique event check: how many events came in more than once?
 
 The check counts duplicates per hour. It doesn't remove them. The raw table stays an exact
 copy of what Tealium sent. Only new data is checked, and the results go to dq_duplicate_result.
-
-Usage:
-    python src/data_validation/check_duplicates.py          # Only what's new since the last run
-    python src/data_validation/check_duplicates.py --full   # Every hour, from the start
 """
 import logging
 import sys
@@ -16,13 +12,12 @@ from pathlib import Path
 import pandas as pd
 from sqlalchemy import Connection
 
-# When you run this file directly, Python needs src/ to find the other modules
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from common.incremental import OVERLAP, hour_label, run_incremental, select_columns  # noqa: E402
-from common.log import setup_logging  # noqa: E402
-from common.run_log import RunStats, run_tracked  # noqa: E402
-from common.tealium import KEY_COLUMNS, LOAD_METADATA  # noqa: E402
+from common.incremental import OVERLAP, hour_label, run_incremental, select_columns
+from common.log import setup_logging
+from common.run_log import RunStats, run_tracked
+from common.tealium import KEY_COLUMNS, LOAD_METADATA
 
 logger = logging.getLogger(__name__)
 
@@ -30,12 +25,11 @@ logger = logging.getLogger(__name__)
 JOB = "dq_duplicates"
 RESULT_TABLE = "dq_duplicate_result"
 
-# Read just the event key and a fingerprint of the content. That's much faster than reading all 130 columns.
-# The database makes the fingerprint. sql/tests/test_dq_duplicates.sql uses the same formula.
+# Read the event key and a fingerprint of the content. 
 SELECT = (select_columns(KEY_COLUMNS)
           + ", md5((to_jsonb(t)" + "".join(f" - '{column}'" for column in LOAD_METADATA) + ")::text) AS content_hash")
 
-# The columns of the result table, in order.
+# The columns of the result table in order.
 RESULT_COLUMNS = ["event_hour", "total_rows", "unique_events", "duplicate_rows",
                   "exact_duplicate_rows", "conflicting_duplicate_rows", "duplicate_pct"]
 
@@ -44,9 +38,7 @@ def check_duplicates(raw: pd.DataFrame) -> pd.DataFrame:
     """
     Count the duplicates per hour, and tell exact ones from conflicting ones.
 
-    Rows with the same event key are copies of one event. If the content is the same too,
-    it's an exact duplicate. A file that was loaded twice gives you those. If the content
-    differs, it's a conflicting duplicate. Those are the ones to look into.
+    Rows with the same event key are copies. If the content is the same too, it's an exact duplicate. A file that was loaded twice gives you those. If the content differs, it's a conflicting duplicate. Those are the ones to look into.
 
     Args:
         raw: The raw events, with the key columns, the timestamp and the content fingerprint.
@@ -120,7 +112,6 @@ def run_duplicate_check(conn: Connection, full: bool = False, overlap: timedelta
 def main() -> None:
     """
     Run the check from the command line.
-
     Add --full to check every hour from the start.
     """
     setup_logging()

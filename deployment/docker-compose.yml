@@ -31,7 +31,7 @@ x-airflow-common: &airflow-common
     - ../data:/opt/airflow/data
     - ../src:/opt/airflow/src
     - ../sql:/opt/airflow/sql:ro         # read by src/database/setup_database.py
-    - ../config:/opt/airflow/config:ro   # pipeline_config.yaml and the DQ matrix (build_dq_rules.py)
+    - ../config:/opt/airflow/config:ro   # pipeline_config.yaml
 
 services:
   postgres:

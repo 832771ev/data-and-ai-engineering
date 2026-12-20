@@ -2,10 +2,7 @@
 Build the database from the SQL files.
 
 First come the tables in sql/schema, then the Power BI views in sql/reporting. Within each
-folder the files run in name order. It's all or nothing.
-
-The script runs on every `docker compose up`. So every SQL file must be safe to run again
-and again. After this, build_dq_rules.py loads the rules.
+folder the files run in name order.
 
 Usage:
     python src/database/setup_database.py

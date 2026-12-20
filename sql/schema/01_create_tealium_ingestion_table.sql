@@ -1,6 +1,6 @@
 -- The raw Tealium events, one row per event. This is the bronze layer.
 -- The columns follow docs/data_dictionary.md.
--- Every column may be empty. A missing value isn't refused here. The DQ checks report it.
+-- Every column may be empty. A missing value isn't refused here. The Tealium DQ check report it.
 CREATE TABLE IF NOT EXISTS public.tealium_ingestion_raw (
     tealium_visitor_id             VARCHAR(100),
     user_internal_traffic          BOOLEAN,

@@ -1,7 +1,6 @@
 """Unit test for the completeness check in src/data_validation/check_dq_rules.py.
 
 No database needed: the test builds a tiny DataFrame with a known outcome.
-Run from the project root:  uv run python -m unittest discover tests -v
 """
 import sys
 import unittest
@@ -9,9 +8,9 @@ from pathlib import Path
 
 import pandas as pd
 
-# Import from src/, like Airflow does (PYTHONPATH=/opt/airflow/src)
+# Import from src/
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from data_validation.check_dq_rules import check_events  # noqa: E402
+from data_validation.check_dq_rules import check_events
 
 
 class TestCheckEvents(unittest.TestCase):
@@ -39,7 +38,6 @@ class TestCheckEvents(unittest.TestCase):
             "severity": "critical",
         }])
 
-        # Act
         result = check_events(raw, rules)
 
         # Assert: one result row (1 hour x 1 event x 1 parameter) with 2 missing = 50% = fail

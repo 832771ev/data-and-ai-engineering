@@ -2,8 +2,7 @@
 What a Tealium event is, in one place.
 
 The checks and the anomaly detection all use these definitions. So the question "what is
-one event?" has one answer. Change the event key here and the Python code follows.
-The SQL tests repeat the key. They'll fail until you update them too.
+one event?" has one answer. Change the event key here and every check follows.
 """
 
 # This is how you recognize an event. Two rows with the same values are the same event.

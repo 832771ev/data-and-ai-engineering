@@ -1,7 +1,6 @@
 """Unit test for the uniqueness check in src/data_validation/check_duplicates.py.
 
 No database needed: the test builds a tiny DataFrame with a known outcome.
-Run from the project root:  uv run python -m unittest tests.test_check_duplicates -v
 """
 import sys
 import unittest
@@ -10,7 +9,7 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from data_validation.check_duplicates import check_duplicates  # noqa: E402
+from data_validation.check_duplicates import check_duplicates
 
 
 class TestCheckDuplicates(unittest.TestCase):
@@ -37,7 +36,6 @@ class TestCheckDuplicates(unittest.TestCase):
             "content_hash": ["hash_a", "hash_a", "hash_b"],
         })
 
-        # Act
         result = check_duplicates(raw)
 
         # Assert: 1 extra row out of 3, and it counts as exact, not conflicting

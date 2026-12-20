@@ -11,6 +11,7 @@ ENV/
 
 # Data files (except samples)
 data/raw/*
+data/tealium_event_matrix/*
 data/processed/*
 data/interim/*
 !data/raw/sample_*

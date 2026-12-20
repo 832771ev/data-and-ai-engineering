@@ -1,20 +1,12 @@
 """
 Turn the KPI matrix into the rules the data quality checks use.
 
-The KPI matrix is a spreadsheet from the business. It says which parameters each event must
-have filled. You'll find it in config/tealium_kpi_matrix_YYYYMMDD.csv. This script reads the
-newest version, checks it for mistakes and loads it into two tables:
+The KPI matrix is a spreadsheet from a.s.r Digital Marketing. It says which parameters each event must have filled. You'll find it in data/tealium_event_matrix/tealium_kpi_matrix_YYYYMMDD.csv. This script reads the newest version, checks it for mistakes and loads it into two tables:
 
 - dq_event_parameter_rules: what is expected of each parameter of each event.
 - kpi_event_setting: how each KPI event is split when it's counted.
 
-If the matrix has a mistake, nothing is loaded. You'll get a list of everything to fix.
-
-Run it after setup_database.py, and again whenever the matrix changes. If you changed
-"KPI group by", recount the KPI volumes with `kpi_volume.py --full`.
-
-Usage:
-    python src/data_validation/build_dq_rules.py
+If the event matrix has a mistake, nothing is loaded. You'll get a list of everything to fix.
 """
 import csv
 import logging
@@ -33,8 +25,8 @@ from common.tealium import KPI_GROUP_BY  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
-# The config folder: in the project locally, /opt/airflow/config in Docker.
-CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
+# The folder with the KPI matrix.
+KPI_MATRIX_DIR = Path(__file__).resolve().parents[2] / "data" / "tealium_event_matrix"
 # Every version has a date (YYYYMMDD) in its name, so the newest one sorts last.
 KPI_MATRIX_PATTERN = "tealium_kpi_matrix_*.csv"
 
@@ -56,19 +48,19 @@ Rules = dict[tuple[str, str], tuple[bool, str]]
 KpiSettings = dict[str, str]
 
 
-def latest_kpi_matrix(config_dir: Path = CONFIG_DIR) -> Path:
+def latest_kpi_matrix(kpi_matrix_dir: Path = KPI_MATRIX_DIR) -> Path:
     """
     Find the newest KPI matrix, so you never have to change the code for a new version.
 
     Args:
-        config_dir: The folder with the KPI matrix files.
+        kpi_matrix_dir: The folder with the KPI matrix files.
 
     Returns:
         The file with the latest date in its name.
     """
-    kpi_matrix_files = sorted(config_dir.glob(KPI_MATRIX_PATTERN))
+    kpi_matrix_files = sorted(kpi_matrix_dir.glob(KPI_MATRIX_PATTERN))
     if not kpi_matrix_files:
-        sys.exit(f"No Tealium DQ matrix found: expected {config_dir / 'tealium_kpi_matrix_YYYYMMDD.csv'}")
+        sys.exit(f"No Tealium DQ matrix found: expected {kpi_matrix_dir / 'tealium_kpi_matrix_YYYYMMDD.csv'}")
     return kpi_matrix_files[-1]
 
 
@@ -91,9 +83,7 @@ def translate_kpi_matrix(header: list[str], data_rows: list[list[str]]) -> tuple
     """
     Turn every cell of the KPI matrix into a rule, and check the matrix while doing so.
 
-    Any mistake stops the script. Think of a typo, an event that appears twice, or a KPI split
-    by a parameter the event doesn't have. You get a list of all mistakes at once, and the
-    database stays as it was.
+    Any mistake stops the script. Think of a typo, an event that appears twice, or a KPI split by a parameter the event doesn't have. You get a list of all mistakes at once, and the database stays as it was.
 
     Args:
         header: The header row of the KPI matrix.

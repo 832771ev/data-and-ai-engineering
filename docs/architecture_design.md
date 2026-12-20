@@ -24,7 +24,7 @@ Airflow start deze stappen op werkdagen om 08:00, 12:00 en 16:00 (Nederlandse ti
 ### Datakwaliteit
 
 - **Regels:** `build_dq_rules.py` controleert de DQ-matrix van de business
-  (`config/tealium_kpi_matrix_YYYYMMDD.csv`; bij meerdere versies die met de nieuwste datum)
+  (`data/tealium_event_matrix/tealium_kpi_matrix_YYYYMMDD.csv`; bij meerdere versies die met de nieuwste datum)
   en vult in één transactie `dq_event_parameter_rules` (per event en parameter de gecontroleerde eis) en `kpi_event_setting` (de kolom `KPI group by`).
   Het draait bij elke `docker compose up` na `setup_database.py`, en met de hand na een wijziging
   in de matrix. Fouten in de matrix stoppen het script voordat de database verandert, bijvoorbeeld
@@ -69,7 +69,7 @@ Airflow start deze stappen op werkdagen om 08:00, 12:00 en 16:00 (Nederlandse ti
   DQ-regels in de database (zodat SQL en Power BI ze ook kunnen gebruiken).
 - **Reproduceerbaar:** Python-versie en alle pakketversies vastgelegd met uv (`uv.lock`),
   gelijk aan de Docker-image (zie `docs/project_learnings.md`).
-- **Getest:** unittests in `tests/`, SQL-tests voor de views in `sql/tests/`.
+- **Getest:** unittests in `tests/`.
 
 ## Technology Stack
 

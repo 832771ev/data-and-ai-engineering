@@ -5,7 +5,7 @@ This directory contains all data files and datasets used in your data pipeline p
 ## Directory Structure
 
 - `raw/` - Original, immutable data files as received from sources
-- `.../` - 
+- `tealium_event_matrix/` - The KPI matrix: which parameters each event must have filled (read by `src/data_validation/build_dq_rules.py`)
 
 ## Example Data Files
 
