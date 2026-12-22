@@ -43,3 +43,7 @@ src/data_ingestion/logs.txt
 *.pdf
 *.xlsx
 *.svg
+
+# Word temp files
+~$*
+~WRL*.tmp
